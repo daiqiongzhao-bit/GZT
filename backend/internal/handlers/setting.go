@@ -26,13 +26,13 @@ func GetSetting(c *gin.Context) {
 	var s models.Setting
 	db.DB.FirstOrCreate(&s, models.Setting{ID: 1})
 	c.JSON(http.StatusOK, gin.H{
-		"company_name":         s.CompanyName,
-		"slogan":               s.Slogan,
-		"version":              config.C.AppVersion,
-		"copyright":            s.Copyright,
-		"logo":                 s.Logo,
-		"timezone":             s.Timezone,
-		"log_retention_days":   s.LogRetentionDays,
+		"company_name":          s.CompanyName,
+		"slogan":                s.Slogan,
+		"version":               config.C.AppVersion,
+		"copyright":             s.Copyright,
+		"logo":                  s.Logo,
+		"timezone":              s.Timezone,
+		"log_retention_days":    s.LogRetentionDays,
 		"daily_summary_enabled": s.DailySummaryEnabled,
 		"overdue_grace_minutes": s.OverdueGraceMinutes,
 	})
@@ -254,7 +254,8 @@ func UpdateDailySummary(c *gin.Context) {
 }
 
 // UpdateTimezone POST /api/settings/timezone 设置系统时区（仅超管），立即生效
-func UpdateTimezone(c *gin.Context) {	var req struct {
+func UpdateTimezone(c *gin.Context) {
+	var req struct {
 		Timezone string `json:"timezone"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Timezone) == "" {
@@ -360,5 +361,7 @@ func ListLogs(c *gin.Context) {
 	}
 	var list []models.Log
 	q.Offset(offset).Limit(limit).Find(&list)
+	// v0.42.0：历史记录的操作人可能是登录账号（工号），展示时统一补成姓名。
+	hydrateLogUserNames(list)
 	c.JSON(http.StatusOK, list)
 }

@@ -85,12 +85,14 @@ func ListAuthLogs(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	hydrateLogUserNames(list)
 	c.JSON(http.StatusOK, gin.H{"total": total, "list": list, "actions": authActionList})
 }
 
 // ExportAuthLogs GET /api/auth-logs/export 导出全局登录审计
-//   format=xlsx|csv（默认 xlsx）
-//   split=action 时按动作拆分，一个动作一个工作表（多 sheet 导出）
+//
+//	format=xlsx|csv（默认 xlsx）
+//	split=action 时按动作拆分，一个动作一个工作表（多 sheet 导出）
 func ExportAuthLogs(c *gin.Context) {
 	q := authLogQuery(c)
 	var list []models.Log
@@ -98,6 +100,7 @@ func ExportAuthLogs(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	hydrateLogUserNames(list)
 	headers := []string{"ID", "时间", "用户ID", "用户名", "动作", "来源IP", "客户端", "User-Agent"}
 	rows := make([][]interface{}, 0, len(list))
 	for _, l := range list {

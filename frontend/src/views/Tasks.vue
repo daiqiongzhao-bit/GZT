@@ -97,12 +97,27 @@
           <input v-model="form.title" class="glass-input" placeholder="例如：提交周报" />
         </div>
         <div>
-          <label class="fld">班次</label>
-          <select v-model="form.shift" class="glass-input">
-            <option value="全员">全员</option>
-            <option value="早晚">早晚都执行</option>
-            <option v-for="sc in deptShifts" :key="sc.id" :value="sc.name">{{ sc.label }}</option>
-          </select>
+          <label class="fld">班次 <em class="faint">（可多选）</em></label>
+          <div class="ap-sel" :class="{ open: shiftOpen }">
+            <div class="ap-ctrl" @click="shiftOpen = !shiftOpen">
+              <span v-if="!form.shifts.length" class="ap-ph">默认全员</span>
+              <span v-else class="ap-chosen">
+                <span v-for="s in form.shifts" :key="s" class="ap-tag">{{ shiftOptionLabel(s) }}<i class="ap-x" @click.stop="removeShift(s)">×</i></span>
+              </span>
+              <span class="ap-caret" aria-hidden="true">▾</span>
+            </div>
+            <div v-if="shiftOpen" class="ap-panel">
+              <div class="ap-list">
+                <label v-for="op in shiftOptions" :key="op.value" class="ap-item" :class="{ on: form.shifts.includes(op.value) }" @click.prevent="toggleShift(op.value)">
+                  <span class="ap-nm">{{ op.label }}</span>
+                </label>
+              </div>
+              <div class="ap-foot">
+                <button type="button" class="ap-btn" @click="form.shifts = ['全员']">仅全员</button>
+                <button type="button" class="ap-btn primary" @click="shiftOpen = false">完成</button>
+              </div>
+            </div>
+          </div>
         </div>
         <div>
           <label class="fld">所属部门</label>
@@ -347,7 +362,8 @@ const calIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const saving = ref(false)
 const editId = ref(null)
 // v0.8.0：weekdays=按周执行（1=周一…7=周日，多选，空=每天）；assignees=负责人（多人姓名）
-const form = reactive({ title: '', type: 'daily', shift: '全员', time: '', deadline: '', priority: 'medium', note: '', dept_id: null, weekdays: [], assignees: [] })
+// v0.42.0：班次改多选，form.shifts 为班次名数组；提交时 join(',') 存到后端 shift 字段。
+const form = reactive({ title: '', type: 'daily', shifts: ['全员'], time: '', deadline: '', priority: 'medium', note: '', dept_id: null, weekdays: [], assignees: [] })
 const users = ref([])
 const shiftConfigs = ref([])
 const departments = ref([])
@@ -373,7 +389,7 @@ function removeAssignee(n) {
   form.assignees = form.assignees.filter((x) => x !== n)
 }
 function closeAp() { apOpen.value = false; apKw.value = '' }
-const emptyForm = { title: '', type: 'daily', shift: '全员', time: '', deadline: '', priority: 'medium', note: '', dept_id: null, weekdays: [], assignees: [] }
+const emptyForm = { title: '', type: 'daily', shifts: ['全员'], time: '', deadline: '', priority: 'medium', note: '', dept_id: null, weekdays: [], assignees: [] }
 // 当前表单所选部门的班次（含时间）
 // v0.21.17：除「班次设置」外，并入班表 / 任务里实际在用的班次名。
 // 背景：新建部门时班次设置只默认建了「早班 / 晚班」，而班表（Excel 导入）常见
@@ -387,16 +403,51 @@ const deptShifts = computed(() => {
   const addUsed = (rows) => {
     for (const r of rows || []) {
       if (r.dept_id !== did) continue
-      const n = String(r.shift || '').trim()
-      if (!n || known.has(n) || SHIFT_SPECIAL.includes(n)) continue
-      known.add(n)
-      out.push({ id: 'used-' + n, name: n, label: n })
+      // v0.42.0：任务班次可能是逗号分隔多值，逐个拆开收集
+      for (const raw of String(r.shift || '').split(',')) {
+        const n = raw.trim()
+        if (!n || known.has(n) || SHIFT_SPECIAL.includes(n)) continue
+        known.add(n)
+        out.push({ id: 'used-' + n, name: n, label: n })
+      }
     }
   }
   addUsed(tasks.value)
   addUsed(schedules.value)
   return out
 })
+
+// v0.42.0 班次多选：全员与其他班次互斥；早晚可作为普通勾选项。
+const shiftOpen = ref(false)
+const shiftOptions = computed(() => {
+  const out = [
+    { value: '全员', label: '全员' },
+    { value: '早晚', label: '早晚都执行' },
+  ]
+  for (const sc of deptShifts.value) out.push({ value: sc.name, label: sc.label })
+  return out
+})
+function shiftOptionLabel(v) {
+  if (v === '全员') return '全员'
+  if (v === '早晚') return '早晚'
+  const op = shiftOptions.value.find((o) => o.value === v)
+  return op ? op.value : v
+}
+function toggleShift(v) {
+  let next = form.shifts.slice()
+  if (next.includes(v)) {
+    next = next.filter((s) => s !== v)
+  } else {
+    if (v === '全员') next = ['全员']           // 选全员 → 清空其他
+    else next = next.filter((s) => s !== '全员').concat(v) // 选具体班次 → 移除全员
+  }
+  if (!next.length) next = ['全员']             // 全不选 → 回退全员
+  form.shifts = next
+}
+function removeShift(v) {
+  form.shifts = form.shifts.filter((s) => s !== v)
+  if (!form.shifts.length) form.shifts = ['全员']
+}
 
 // 批量导入状态
 const showImport = ref(false)
@@ -570,10 +621,14 @@ function onDocClick(e) {
 
 // 班次文案/样式
 function shiftText(s) { return { '全员': '全员', '早班': '早班', '晚班': '晚班', '早晚': '早晚' }[s] || s }
-function shiftClass(s) { return { '全员': '', '早班': 'accent', '晚班': 'warn', '早晚': 'accent-3' }[s] || 'accent-3' }
-// 班次显示：只显示班次名（不附带时间段，列表更整洁；时间查看可看任务详情）
+function shiftClass(s) {
+  // 多班次（逗号分隔）统一用 accent-3
+  if (String(s || '').includes(',')) return 'accent-3'
+  return { '全员': '', '早班': 'accent', '晚班': 'warn', '早晚': 'accent-3' }[s] || 'accent-3'
+}
+// 班次显示：多班次用顿号连接（不附带时间段，列表更整洁；时间查看可看任务详情）
 function shiftLabel(t) {
-  return shiftText(t.shift)
+  return String(t.shift || '全员').split(',').map((s) => shiftText(s.trim())).filter(Boolean).join('、')
 }
 // 按周执行可读文案：week_days="1,3,5" → "周一、周三、周五"
 function weekLabelOf(wd) {
@@ -600,10 +655,16 @@ const myShifts = computed(() => {
   }
   return [...set]
 })
+// v0.42.0：多班次任一命中即可见；全员始终可见；早晚=早班或晚班。
 function shiftMatch(t) {
-  if (!t.shift || t.shift === '全员') return true
-  if (t.shift === '早晚') return myShifts.value.includes('早班') || myShifts.value.includes('晚班')
-  return myShifts.value.includes(t.shift)
+  const shifts = String(t.shift || '全员').split(',').map((s) => s.trim()).filter(Boolean)
+  if (!shifts.length || shifts.includes('全员')) return true
+  for (const s of shifts) {
+    if (s === '早晚') {
+      if (myShifts.value.includes('早班') || myShifts.value.includes('晚班')) return true
+    } else if (myShifts.value.includes(s)) return true
+  }
+  return false
 }
 const visibleTasks = computed(() => tasks.value.filter((t) => auth.canManage || shiftMatch(t)))
 
@@ -791,6 +852,7 @@ async function openRecord(t) {
 function toggleAdd() {
   if (showAdd.value) { closeEdit(); return }
   editId.value = null
+  shiftOpen.value = false
   Object.assign(form, { ...emptyForm, dept_id: auth.isSuper ? (departments.value[0]?.id || null) : (auth.user.dept_id || null) })
   closeAp()
   showAdd.value = true
@@ -803,18 +865,22 @@ function openEdit(t) {
   let wds = []
   if (t.week_days) wds = String(t.week_days).split(',').map((s) => parseInt(s, 10)).filter((n) => n >= 1 && n <= 7)
   Object.assign(form, {
-    title: t.title, type: (t.type === 'daily' && wds.length) ? 'weekly' : t.type, shift: t.shift || '全员',
+    title: t.title, type: (t.type === 'daily' && wds.length) ? 'weekly' : t.type,
+    shifts: (String(t.shift || '全员').split(',').map((s) => s.trim()).filter(Boolean).length
+      ? String(t.shift).split(',').map((s) => s.trim()).filter(Boolean) : ['全员']),
     time: t.time || '', deadline: t.deadline || '',
     priority: t.priority || 'medium', note: t.note || '',
     dept_id: t.dept_id || auth.user.dept_id,
     weekdays: wds, assignees: names
   })
   closeAp()
+  shiftOpen.value = false
   showAdd.value = true // 弹窗式编辑，不再滚动到页面顶部
 }
 // 关闭编辑弹窗（取消 / 保存后统一调用）
 function closeEdit() {
   showAdd.value = false
+  shiftOpen.value = false
   editId.value = null
   Object.assign(form, emptyForm)
   closeAp()
@@ -836,7 +902,8 @@ async function save() {
   try {
     const isDailyLike = form.type === 'daily' || form.type === 'weekly'
     const payload = {
-      title: form.title, type: isDailyLike ? 'daily' : form.type, shift: form.shift, time: form.time,
+      title: form.title, type: isDailyLike ? 'daily' : form.type,
+      shift: (form.shifts.length ? form.shifts.join(',') : '全员'), time: form.time,
       deadline: fillDueTime(form.type, form.deadline),
       priority: form.priority, note: form.note, dept_id: form.dept_id,
       assignees: form.assignees,

@@ -145,8 +145,61 @@ func realClientIP(c *gin.Context) string {
 	return ""
 }
 
+// logUserNameByID 按用户ID反查姓名，用于统一审计「操作人」口径。
+// v0.42.0：此前登录类操作写 user.Name（姓名），业务操作写 cl.Username（登录账号/工号），
+// 同一个审计表里混着显示工号与姓名。这里统一按 userID 反查姓名，查不到则返回空串由调用方保留原值。
+func logUserNameByID(userID uint) string {
+	if userID == 0 {
+		return ""
+	}
+	var name string
+	row := db.DB.Model(&models.User{}).Where("id = ?", userID).Select("name").Row()
+	if row == nil {
+		return ""
+	}
+	_ = row.Scan(&name)
+	return name
+}
+
+// hydrateLogUserNames 批量把日志里的操作人补成姓名（用于列表/导出展示）。
+// 历史记录中 UserName 存的是登录账号（工号）的，这里按 UserID 反查覆盖为姓名；
+// UserID=0（系统操作）或查不到用户的保留原值。
+func hydrateLogUserNames(list []models.Log) {
+	if len(list) == 0 {
+		return
+	}
+	ids := make([]uint, 0, len(list))
+	seen := map[uint]bool{}
+	for _, l := range list {
+		if l.UserID > 0 && !seen[l.UserID] {
+			seen[l.UserID] = true
+			ids = append(ids, l.UserID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var users []models.User
+	if err := db.DB.Where("id IN ?", ids).Find(&users).Error; err != nil {
+		return
+	}
+	nameByID := make(map[uint]string, len(users))
+	for _, u := range users {
+		nameByID[u.ID] = u.Name
+	}
+	for i := range list {
+		if n, ok := nameByID[list[i].UserID]; ok && n != "" {
+			list[i].UserName = n
+		}
+	}
+}
+
 // addLog 记录操作日志（自动带上来源 IP 与 User-Agent；c 可为 nil）
+// v0.42.0：操作人统一按 userID 反查姓名写入，消除「工号/姓名」混显。
 func addLog(c *gin.Context, userID uint, userName, action string) {
+	if n := logUserNameByID(userID); n != "" {
+		userName = n
+	}
 	ip, ua, client := "", "", ""
 	if c != nil {
 		ip = realClientIP(c)

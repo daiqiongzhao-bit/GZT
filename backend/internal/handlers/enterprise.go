@@ -600,6 +600,8 @@ func ExportLogsXLSX(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
+	// v0.42.0：操作人统一显示为姓名（历史工号记录按 UserID 反查补齐）。
+	hydrateLogUserNames(list)
 	f := excelize.NewFile()
 	sheet := "操作日志"
 	f.SetSheetName("Sheet1", sheet)

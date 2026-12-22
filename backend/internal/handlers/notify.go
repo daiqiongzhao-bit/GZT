@@ -95,9 +95,43 @@ func allUserNames(scope []uint) []string {
 	return out
 }
 
-// taskShiftPeople 返回某任务应@的人员：
-//   - Shift=全员 → 所有人员（含休息，口径 v0.8.0）
-//   - Shift=具体班次（早/中/晚/夜/早晚）→ 今日该班次当班人员
+// parseTaskShifts 把任务班次字段解析为班次名列表。
+// 兼容：
+//   - 新版多班次：逗号分隔，如 "早班,中班"
+//   - 旧版单值：全员/早晚/早班/中班/晚班/夜班/自定义班次
+//
+// 空值或纯逗号返回 nil。
+func parseTaskShifts(shift string) []string {
+	if strings.TrimSpace(shift) == "" {
+		return nil
+	}
+	parts := strings.Split(shift, ",")
+	out := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// shiftDisplay 把班次字段转成界面/消息可读文案：多班次用顿号连接。
+func shiftDisplay(shift string) string {
+	parts := parseTaskShifts(shift)
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "、")
+}
+
+// taskShiftPeople 返回某任务应@的人员（v0.42.0 支持多班次）：
+//   - 班次字段可含多个班次（逗号分隔），遍历每个班次取今日当班人员并去重；
+//   - Shift=全员 → 所有人员（含休息，口径 v0.8.0）；
+//   - Shift=早晚 → 早班+晚班；具体班次 → 今日该班次当班人员。
 func taskShiftPeople(t models.Task, onDuty map[string][]string, scope []uint) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -109,8 +143,7 @@ func taskShiftPeople(t models.Task, onDuty map[string][]string, scope []uint) []
 			}
 		}
 	}
-	switch t.Shift {
-	case "全员":
+	addAll := func() {
 		// 全员=所有人员（含正在休息），由系统人员表取，不再只看今日班表
 		for _, p := range allUserNames(scope) {
 			if !seen[p] {
@@ -118,11 +151,17 @@ func taskShiftPeople(t models.Task, onDuty map[string][]string, scope []uint) []
 				out = append(out, p)
 			}
 		}
-	case "早晚":
-		add("早班")
-		add("晚班")
-	default:
-		add(t.Shift) // 早班/中班/晚班/夜班 或自定义班次：按同名匹配今日班表
+	}
+	for _, sh := range parseTaskShifts(t.Shift) {
+		switch sh {
+		case "全员":
+			addAll()
+		case "早晚":
+			add("早班")
+			add("晚班")
+		default:
+			add(sh) // 早班/中班/晚班/夜班 或自定义班次：按同名匹配今日班表
+		}
 	}
 	return out
 }
@@ -254,33 +293,44 @@ func buildReminderContent(scope []uint) string {
 	b.WriteString(fmt.Sprintf("📋 今日任务提醒 · %d月%d日 %s\n", today.Month(), today.Day(), weekName))
 	b.WriteString(hr + "\n")
 
-	// 按班次分组输出：早/中/晚/夜/早晚/全员，再追加模板外的自定义班次（确保不漏任何班次的任务）
+	// 按班次分组输出：早/中/晚/夜/早晚/全员，再追加模板外的自定义班次（确保不漏任何班次的任务）。
+	// v0.42.0 多班次：一个任务可属于多个班次，在每个所属班次分组里都要列出，
+	// 因此这里把每个任务的班次字段拆开，按「任务 × 班次」展开成分组项。
 	order := []string{"早班", "中班", "晚班", "夜班", "早晚", "全员"}
 	added := map[string]bool{}
 	for _, s := range order {
 		added[s] = true
 	}
 	for _, t := range todayTasks {
-		if t.Shift != "" && !added[t.Shift] {
-			added[t.Shift] = true
-			order = append(order, t.Shift)
+		for _, sh := range parseTaskShifts(t.Shift) {
+			if sh != "" && !added[sh] {
+				added[sh] = true
+				order = append(order, sh)
+			}
 		}
 	}
 	total, overdueCnt := 0, 0
+	// crossTaskDone 保证同一任务虽在多个班次分组出现，但只计一次总数/逾期数。
+	crossTaskDone := map[uint]bool{}
 	// 跨班次去重：同一个人值多个班次时，只在首次出现的班次列全名，
 	// 后续班次标「同上」，避免提醒里同一个名字被反复刷屏
 	seenPeople := map[string]bool{}
 	for _, shift := range order {
 		var items []models.Task
 		for _, t := range todayTasks {
-			if t.Shift == shift {
-				items = append(items, t)
+			for _, sh := range parseTaskShifts(t.Shift) {
+				if sh == shift {
+					items = append(items, t)
+					break
+				}
 			}
 		}
 		if len(items) == 0 {
 			continue
 		}
-		names := displayPeopleEx(taskShiftPeople(items[0], onDuty, scope), true)
+		// 按当前分组班次取当班人：多班次任务在每个分组只显示该班次的人，
+		// 不再用 items[0] 的全班次人员，避免早班分组混进中班人员。
+		names := displayPeopleEx(taskShiftPeople(models.Task{Shift: shift}, onDuty, scope), true)
 		if len(names) == 0 {
 			b.WriteString(fmt.Sprintf("\n👤 %s 当班：%s\n", shift, "（班表未排班）"))
 		} else {
@@ -315,9 +365,16 @@ func buildReminderContent(scope []uint) string {
 			mark := "☐"
 			if isOverdue(t) {
 				mark = "❗"
-				overdueCnt++
 			}
-			total++
+			// 多班次任务在多个分组都会列出标题（每个班次都看到），
+			// 但总数/逾期数只按任务本身计一次。
+			if !crossTaskDone[t.ID] {
+				crossTaskDone[t.ID] = true
+				total++
+				if isOverdue(t) {
+					overdueCnt++
+				}
+			}
 			b.WriteString(fmt.Sprintf("   %s %s%s\n", mark, when, t.Title))
 			if t.Note != "" {
 				b.WriteString(fmt.Sprintf("         └ %s\n", t.Note))
@@ -682,9 +739,9 @@ func reminderMobiles(scope []uint) []string {
 // atMissHint 说明本次推送为什么@不到人。
 // 企业微信 @ 需要「已在通知群(in_group)」且填了手机号，任一缺失都会静默失败。
 func atMissHint(t models.Task, people []string) string {
-	shift := strings.TrimSpace(t.Shift)
+	shift := shiftDisplay(t.Shift)
 	if len(people) == 0 {
-		if shift == "" || shift == "全员" {
+		if shift == "" || strings.Contains(t.Shift, "全员") {
 			return "\n⚠️ 未@到人：没有可@的人员（请检查人员是否已入群并填写手机号）"
 		}
 		return fmt.Sprintf("\n⚠️ 未@到人：今日班表里没有「%s」的当班记录（请核对排班表，或把任务班次改成实际在用的班次）", shift)
@@ -752,7 +809,7 @@ func pushDueTasks(now time.Time) {
 		mobiles := peopleMobiles(people)
 		var b strings.Builder
 		b.WriteString(fmt.Sprintf("⏰ 任务到点（%d月%d日 %s）\n", now.Month(), now.Day(), hm))
-		b.WriteString(fmt.Sprintf("【%s】%s", t.Shift, t.Title))
+		b.WriteString(fmt.Sprintf("【%s】%s", shiftDisplay(t.Shift), t.Title))
 		if t.Priority == "high" {
 			b.WriteString(" [高优先级]")
 		}
