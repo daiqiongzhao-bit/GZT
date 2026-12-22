@@ -261,11 +261,18 @@ function assigneeTextOf(t) {
 }
 
 // 班次简称：插件只显示班次名，不显示时间段（时间段放 meta 里）
+// v0.42.0：班次改多选，后端 shift 字段用英文逗号分隔（如"早班,中班"），展示统一转顿号
+function shiftList(s) {
+  return String(s || '').split(',').map((x) => x.trim()).filter(Boolean)
+}
 function shiftLabelOf(s) {
-  return String(s || '').trim()
+  return shiftList(s).join('、')
 }
 function shiftClassOf(s) {
-  return { '早班': 's-early', '中班': 's-mid', '晚班': 's-late', '夜班': 's-night', '早晚': 's-both' }[String(s || '').trim()] || ''
+  const list = shiftList(s)
+  const map = { '早班': 's-early', '中班': 's-mid', '晚班': 's-late', '夜班': 's-night', '早晚': 's-both' }
+  for (const one of list) if (map[one]) return map[one]
+  return ''
 }
 
 

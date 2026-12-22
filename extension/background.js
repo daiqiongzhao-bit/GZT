@@ -128,7 +128,7 @@ async function checkReminders() {
     if (now.getTime() < windowStart) continue // 还没到点
     if (map[t.id] === dueKey) continue // 已提醒过
     map[t.id] = dueKey
-    const shiftText = t.shift ? '[' + t.shift + '] ' : ''
+    const shiftText = t.shift ? '[' + String(t.shift).split(',').map((x) => x.trim()).filter(Boolean).join('、') + '] ' : ''
     const when = now.getTime() < at.getTime() ? '即将到点' : (t.overdue ? '已逾期' : '已到点')
     due.push({ id: t.id, title: shiftText + t.title, text: when + '，请尽快处理' })
   }
