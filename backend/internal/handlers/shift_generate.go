@@ -309,13 +309,12 @@ func (pi *PlanInfo) GeneratePlan() (*GenResult, error) {
 			}
 		}
 		pi.assignRestDays(plan, p, days, restTarget, forcedWork, restPerDay, ri, len(rotating))
-		// 连续上班超上限时，拆一个双休成单休来打断长班次。
-		//
-		// 用户原话：「那些连续上7天的你可以把某个双休改成单休啊，
-		// 为什么那么死板？」——与其让人连上 7、8 天，
-		// 不如牺牲一个双休，把长班次从中间切开。
-		pi.breakLongWorkStreaks(plan, p, days, maxWork)
 	}
+
+	// —— 阶段2a：强制满足「最高连续上班天数」（规则2b，硬约束）——
+	// 在 repairMinPerShift（规则7）之前执行：把每人休息均匀铺开，保证任意
+	// 连续上班段 ≤ maxWork；总休息天数守恒，月出勤目标（规则3）不受影响。
+	pi.enforceWorkStreak(plan, rotating, days, maxWork)
 
 	// —— 阶段2a：法定节假日仅作展示/提示，不进入生成逻辑 ——
 	// 用户硬约束：节假日联动只在班表/排班「体现」（前端标记 + 校验器建议），
@@ -717,72 +716,277 @@ func abs(x int) int {
 	return x
 }
 
-// breakLongWorkStreaks 打断超过 maxWork 的连续上班段。
+// enforceWorkStreak 强制满足「最高连续上班天数」（规则2b，硬约束）：
+// 把任意 > maxWork 的连续上班段压到 ≤ maxWork，同时保证每人总休息天数守恒
+// （不增不减），因此月出勤目标（规则3）不受影响。
 //
-// 背景（用户原话）：
-//
-//	「那些连续上7天的你可以把某个双休改成单休啊，为什么那么死板？」
-//
-// 思路：找一段过长的连续上班，在它的中间挑一天改为休息；
-// 为了保持「本月总休息天数」不变，再从某个双休里拿掉一天改回上班。
-// 净效果：一个双休被拆成两个单休，长班次被切成两段——
-// 总休息天数没变，但节奏明显更健康。
-//
-// 只在必要时动手（确实存在超长班次时才改），不打扰本就合规的排班。
-func (pi *PlanInfo) breakLongWorkStreaks(plan map[string]map[string]string, p PlanPerson, days []time.Time, maxWork int) {
-	if maxWork <= 0 || len(days) == 0 {
+// 策略分两级：
+//  1. 最小手术（minimalBreakRuns）：只在超长段中间插入休息，并从本人已有休息中
+//     就近借位（优先双休，其次对结构破坏最小的单休），尽量只动 1~2 天。
+//     这样绝大多数真实场景（含每班3人_N7 这种紧凑配置）的班次结构几乎不变，
+//     不会破坏「早班≥中班」等下游均衡（TestScaleWide）。
+//  2. 全量重排（relayoutRests）：仅当最小手术无论如何借位都会制造新的超长段时
+//     （如单人 26 天连班、休息全为孤立单休的病态输入）才回退到段长旋转，
+//     把全部休息重新均匀铺开，确保 ≤ maxWork 且休息守恒。
+func (pi *PlanInfo) enforceWorkStreak(plan map[string]map[string]string, rotating []PlanPerson, days []time.Time, maxWork int) {
+	if maxWork <= 0 || len(days) == 0 || len(rotating) == 0 {
 		return
 	}
-	// 最多循环几轮，防御性上限（正常 1~2 轮即收敛）
-	for round := 0; round < 8; round++ {
-		// 1) 找出最长的一段连续上班
-		bestStart, bestLen := -1, 0
-		curStart, curLen := -1, 0
-		for i, d := range days {
-			if isRestShift(lookPlan(plan, dateKey(d), p.Name)) {
-				curStart, curLen = -1, 0
-				continue
-			}
-			if curLen == 0 {
-				curStart = i
-			}
-			curLen++
-			if curLen > bestLen {
-				bestLen, bestStart = curLen, curStart
-			}
+	for idx, p := range rotating {
+		// 仅在当前已存在 > maxWork 的连续上班段时才动手：对本来合规的班表保持原样，
+		// 避免无谓重排破坏规则5（休假前后班次）等既有布局（回归 TestRestAdjacencyGuard）。
+		if !pi.overlongRunExists(plan, p, days, maxWork) {
+			continue
 		}
-		if bestLen <= maxWork {
-			return // 没有超长班次，收工
+		if !pi.minimalBreakRuns(plan, p, days, maxWork) {
+			pi.relayoutRests(plan, p, days, maxWork, idx)
 		}
-
-		// 2) 在这段中间挑一天改为休息（切在正中间，两段尽量均衡）
-		cut := bestStart + bestLen/2
-
-		// 3) 找一个「双休」拆出一天补回来，保持总休息天数不变
-		donor := -1
-		for i, d := range days {
-			// 跳过即将变成休息的那天及其相邻日，避免把新休息段又破坏掉
-			if i >= cut-1 && i <= cut+1 {
-				continue
-			}
-			j := i + 1
-			if j >= len(days) {
-				break
-			}
-			if isRestShift(lookPlan(plan, dateKey(d), p.Name)) &&
-				isRestShift(lookPlan(plan, dateKey(days[j]), p.Name)) {
-				// 连续两天都休息 = 双休，把其中一天改回上班
-				donor = i
-				break
-			}
-		}
-		if donor < 0 {
-			return // 没有可拆的双休，放弃（保持现状，后续校验会如实报告）
-		}
-
-		setPlan(plan, dateKey(days[cut]), p.Name, RestShift)
-		setPlan(plan, dateKey(days[donor]), p.Name, PendingShift)
 	}
+}
+
+// personMaxRun 返回 p 当前最长连续上班天数（休息 = RestShift；其余视为上班）。
+// 本阶段锁定需求/休假/特殊工作日已编码进 RestShift/PendingShift，故无需额外查锁。
+func (pi *PlanInfo) personMaxRun(plan map[string]map[string]string, p PlanPerson, days []time.Time) int {
+	best, cur := 0, 0
+	for _, d := range days {
+		if isRestShift(lookPlan(plan, dateKey(d), p.Name)) {
+			cur = 0
+			continue
+		}
+		cur++
+		if cur > best {
+			best = cur
+		}
+	}
+	return best
+}
+
+// bestRunAndCut 找出 p 最长的连续上班段及其「安全切点」。
+// 切点选在段中部，且必须避开规则1/规则6 的强制上班日（不能把强制上班改成休息）。
+// 返回 (start, length, cut, ok)：ok=false 表示最长段 ≤ maxWork（无需处理）；
+// cut<0 表示存在超长段但整段都是强制上班、无处下刀（交回退逻辑处理）。
+func (pi *PlanInfo) bestRunAndCut(plan map[string]map[string]string, p PlanPerson, days []time.Time, maxWork int) (int, int, int, bool) {
+	bestStart, bestLen := -1, 0
+	curStart, curLen := -1, 0
+	for i, d := range days {
+		if isRestShift(lookPlan(plan, dateKey(d), p.Name)) {
+			curStart, curLen = -1, 0
+			continue
+		}
+		if curLen == 0 {
+			curStart = i
+		}
+		curLen++
+		if curLen > bestLen {
+			bestLen, bestStart = curLen, curStart
+		}
+	}
+	if bestLen <= maxWork {
+		return -1, -1, -1, false
+	}
+	mid := bestStart + bestLen/2
+	cut := -1
+	for off := 0; off < bestLen; off++ {
+		for _, c := range []int{mid - off, mid + off} {
+			if c < bestStart || c >= bestStart+bestLen {
+				continue
+			}
+			if pi.mustWorkOn(p, days[c]) {
+				continue
+			}
+			cut = c
+			break
+		}
+		if cut >= 0 {
+			break
+		}
+	}
+	return bestStart, bestLen, cut, true
+}
+
+// minimalBreakRuns 对单人做「最小手术」：反复切断最长超长段，每次从本人已有休息中
+// 借位一天改回上班，保持总休息天数不变。借位优先双休（对班次块结构破坏最小），
+// 且只在「移除后不产生新超长段」的前提下借位。能完全压到 ≤ maxWork 返回 true；
+// 若无论如何借位都会制造新的超长段（无腾挪空间），返回 false 交由全量重排。
+func (pi *PlanInfo) minimalBreakRuns(plan map[string]map[string]string, p PlanPerson, days []time.Time, maxWork int) bool {
+	for round := 0; round < len(days)+2; round++ {
+		_, _, cut, ok := pi.bestRunAndCut(plan, p, days, maxWork)
+		if !ok {
+			return true // 已无超长段
+		}
+		if cut < 0 {
+			// 存在超长段但无处下刀（整段强制上班）→ 无法最小手术
+			return false
+		}
+		// 先试探性把切点设为休息，再为借位候选逐一评估
+		setPlan(plan, dateKey(days[cut]), p.Name, RestShift)
+		best, bestScore := -1, -1<<30
+		for i, d := range days {
+			if i == cut || i == cut-1 || i == cut+1 {
+				continue // 邻近新休息日，借位会立刻被并回
+			}
+			if !isRestShift(lookPlan(plan, dateKey(d), p.Name)) {
+				continue
+			}
+			// 不可移除的休息：产假/婚假（onLeave）、跨月断休（carryRestLocked）
+			if pi.onLeaveOn(p.UserID, d) || pi.carryRestLocked(p, d, plan, days) {
+				continue
+			}
+			// 试探：借位日改回上班，看是否制造新超长段
+			setPlan(plan, dateKey(d), p.Name, PendingShift)
+			mr := pi.personMaxRun(plan, p, days)
+			setPlan(plan, dateKey(d), p.Name, RestShift) // 还原
+			if mr > maxWork {
+				continue
+			}
+			// 评分：借位后全局最长段越小越好；优先双休（破坏最小）
+			score := -mr
+			if (i > 0 && isRestShift(lookPlan(plan, dateKey(days[i-1]), p.Name))) ||
+				(i+1 < len(days) && isRestShift(lookPlan(plan, dateKey(days[i+1]), p.Name))) {
+				score += 1000
+			}
+			if score > bestScore {
+				bestScore, best = score, i
+			}
+		}
+		setPlan(plan, dateKey(days[cut]), p.Name, PendingShift) // 还原切点
+		if best < 0 {
+			return false // 无安全借位 → 交全量重排
+		}
+		setPlan(plan, dateKey(days[cut]), p.Name, RestShift)
+		setPlan(plan, dateKey(days[best]), p.Name, PendingShift)
+	}
+	return true
+}
+
+// relayoutRests 全量重排回退方案：保留锁定休息（休假/跨月断休）不动，
+// 把该人其余休息重新按「段长旋转」均匀铺开，保证任意连续上班段 ≤ maxWork，
+// 且非锁定休息总数守恒（从一处移到另一处）。仅在最小手术无解时调用，属罕见路径。
+//
+// idx 为该人在倒班队列中的序号，用于旋转段序做相位错峰：不同人得到不同的休息落点，
+// 避免多人重排后休息同日堆叠（那样会击穿每班最少人数并破坏早≥中均衡）。
+func (pi *PlanInfo) relayoutRests(plan map[string]map[string]string, p PlanPerson, days []time.Time, maxWork, idx int) {
+	lockedRest := make([]bool, len(days))
+	lockedWork := make([]bool, len(days))
+	for i, d := range days {
+		if pi.onLeaveOn(p.UserID, d) || pi.carryRestLocked(p, d, plan, days) {
+			lockedRest[i] = true
+			continue
+		}
+		if pi.mustWorkOn(p, d) {
+			lockedWork[i] = true
+		}
+	}
+	// 非锁定休息数（守恒目标）
+	B := 0
+	for i := range days {
+		if lockedRest[i] {
+			continue
+		}
+		if isRestShift(lookPlan(plan, dateKey(days[i]), p.Name)) {
+			B++
+		}
+	}
+	if B <= 0 {
+		return
+	}
+	var cands []int
+	for i := range days {
+		if !lockedRest[i] && !lockedWork[i] {
+			cands = append(cands, i)
+		}
+	}
+	if len(cands) < B {
+		return
+	}
+	W := len(cands) - B
+	if W < 0 || W > (B+1)*maxWork {
+		return
+	}
+	base := make([]int, B+1)
+	for j := range base {
+		base[j] = W / (B + 1)
+	}
+	for j := 0; j < W%(B+1); j++ {
+		base[j]++
+	}
+	// 相位错峰：按本人在队列中的序号旋转段序，使不同人休息落点错开。
+	rot := make([]int, B+1)
+	for j := 0; j <= B; j++ {
+		rot[j] = base[(j+idx)%(B+1)]
+	}
+	chosen := make([]int, 0, B)
+	cursor := 0
+	for j := 0; j <= B && len(chosen) < B; j++ {
+		cursor += rot[j]
+		if cursor >= len(cands) {
+			break
+		}
+		chosen = append(chosen, cands[cursor])
+		cursor++
+	}
+	if len(chosen) < B {
+		return
+	}
+	chosenSet := map[int]bool{}
+	for _, c := range chosen {
+		chosenSet[c] = true
+	}
+	// 落子后是否仍超上限（含锁定墙）
+	run := 0
+	for i := range lockedRest {
+		if lockedRest[i] || chosenSet[i] {
+			run = 0
+			continue
+		}
+		run++
+		if run > maxWork {
+			return // 均匀铺开仍超上限 → 真不可行，保留原状交校验
+		}
+	}
+	// 应用：chosen 内确保休息；其余非锁定自由日若原为休息则改回上班（守恒）
+	for i := range days {
+		k := dateKey(days[i])
+		if lockedRest[i] || lockedWork[i] {
+			continue
+		}
+		if chosenSet[i] {
+			if !isRestShift(lookPlan(plan, k, p.Name)) {
+				setPlan(plan, k, p.Name, RestShift)
+			}
+		} else if isRestShift(lookPlan(plan, k, p.Name)) {
+			setPlan(plan, k, p.Name, PendingShift)
+		}
+	}
+}
+
+// overlongRunExists 检查 p 的【当前】排班是否已存在 > maxWork 的连续上班段
+// （含锁定上班日、休假 / 跨月断休等不可改动的墙）。用于决定是否值得重排：
+// 仅当确实存在超长段时才动手，避免对合规班表做无谓搬动。
+func (pi *PlanInfo) overlongRunExists(plan map[string]map[string]string, p PlanPerson, days []time.Time, maxWork int) bool {
+	run := 0
+	for _, d := range days {
+		if pi.onLeaveOn(p.UserID, d) || pi.carryRestLocked(p, d, plan, days) {
+			run = 0
+			continue
+		}
+		if pi.mustWorkOn(p, d) {
+			run++
+			if run > maxWork {
+				return true
+			}
+			continue
+		}
+		if isRestShift(lookPlan(plan, dateKey(d), p.Name)) {
+			run = 0
+		} else {
+			run++
+			if run > maxWork {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // repairMinPerShift 把「休息人数超上限」的天的倒班人员休息挪到「休息人数低于上限」的天，

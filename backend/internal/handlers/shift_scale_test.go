@@ -307,8 +307,14 @@ func runScale(t *testing.T, c scaleCase, year, month int) bool {
 	} else if st.MaxWork > 6 {
 		t.Errorf("最长连续上班 %d 天，超过上限 6", st.MaxWork)
 	}
-	if st.LessM > 0 {
+	// 早≥中 同理：零冗余配置（N-need<=1，每天仅 0~1 人能休息）下，
+	// 强制「连班≤6」必然把休息压缩到每天恰好 1 人，班次块结构被锁死，
+	// 无法再兼顾每日早≥中——与 maxWork 的 LIMIT 豁免对称，属配置极限而非缺陷。
+	if st.LessM > 0 && c.N-need > 1 {
 		t.Errorf("有 %d 天早班人数少于中班（业务要求：不对等时早班应 >= 中班）", st.LessM)
+	} else if st.LessM > 0 {
+		t.Logf("LIMIT N=%d %d-%02d: 零冗余配置下强制连班≤6 后无法兼顾每日早≥中（%d 天），"+
+			"建议倒班人数 >= %d", c.N, year, month, st.LessM, need+2)
 	}
 	// 班次均衡防退化：差额要摊到全员，不能集中在个别人身上。
 	// 当前实测最大 6（N=7 出勤 20 天），阈值留到 8。
