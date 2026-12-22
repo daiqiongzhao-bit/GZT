@@ -11,7 +11,7 @@
 |---|---|
 | 服务器 | `root@49.51.200.165`（主机名 `VM-4-14-debian`） |
 | 代码目录 | `/opt/gzt-build`（git remote → `daiqiongzhao-bit/GZT`） |
-| 当前版本 | `v0.41.22`（以 `backend/internal/config/config.go` 的 `AppVersion` 为准） |
+| 当前版本 | 以 `backend/internal/config/config.go` 的 `AppVersion` 为准（`/api/version` 可查） |
 | 数据目录 | `/opt/swb/data`（线上容器已停用，改由使用方本地拉取镜像部署） |
 | 镜像 | `daiqiongzhao/gzt:{latest \| vX.Y.Z}`，双架构 `linux/amd64` + `linux/arm64` |
 | 自动构建 | `.github/workflows/docker.yml`，secrets 已配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` |
