@@ -3,6 +3,7 @@ name: 构建并推送 Docker 镜像
 # 触发规则：
 #   - push 到 main 分支          -> 构建镜像，打 latest
 #   - push vX.Y.Z 标签           -> 构建镜像，打 版本tag + latest
+# 前置门禁：测试 / go vet / 前端构建 / 插件包新鲜度全部通过后才构建推送。
 on:
   push:
     branches:
@@ -10,11 +11,53 @@ on:
     tags:
       - 'v*.*.*'
 
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   IMAGE: daiqiongzhao/gzt
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'backend/go.mod'
+          cache-dependency-path: backend/go.sum
+
+      - name: 设置 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 启用 pnpm
+        run: npm i -g pnpm@9
+
+      - name: 检查浏览器插件 zip 与版本号同步
+        run: python3 tools/pack_extension.py --check
+
+      - name: 构建前端（生成 embed 所需的 web/dist）
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: go vet
+        working-directory: backend
+        run: go vet ./...
+
+      - name: go test
+        working-directory: backend
+        run: go test ./... -count=1
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
@@ -34,9 +77,17 @@ jobs:
       - name: 解析版本号
         id: ver
         run: |
-          V=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' backend/internal/config/config.go | head -1)
+          V=$(grep -oE 'AppVersion: *"v[0-9]+\.[0-9]+\.[0-9]+"' backend/internal/config/config.go | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "镜像版本: $V"
+
+      - name: 校验 git tag 与 AppVersion 一致（防覆盖错版本镜像）
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [ "${GITHUB_REF_NAME}" != "${{ steps.ver.outputs.version }}" ]; then
+            echo "::error::git tag ${GITHUB_REF_NAME} 与 config.go AppVersion (${{ steps.ver.outputs.version }}) 不一致，拒绝构建推送"
+            exit 1
+          fi
 
       # push 到 main：只打 latest（开发版滚动更新）
       # push 标签：打 版本tag + latest

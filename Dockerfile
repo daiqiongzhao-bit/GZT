@@ -10,9 +10,11 @@
 FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
 WORKDIR /app
 RUN npm i -g pnpm@9
+COPY frontend/package.json frontend/pnpm-lock.yaml ./frontend/
+RUN cd frontend && pnpm install --frozen-lockfile
 COPY frontend ./frontend
-COPY backend ./backend
-RUN cd frontend && pnpm install && pnpm build
+COPY backend/internal/config/config.go ./backend/internal/config/config.go
+RUN cd frontend && pnpm build
 
 # 注入版本号：sw.js（内容变化触发浏览器更新 SW）+ index.html（应用壳版本自检）。
 # 目的：避免 PWA 长期停留在旧应用壳，出现「点了菜单没反应」这类问题。
@@ -41,7 +43,14 @@ RUN apk add --no-cache ca-certificates tzdata
 # 阶段：获取 wecom-cli 静态二进制（企业微信智能表格/群消息所需；Rust 静态链接，alpine 可直接运行）
 FROM --platform=$BUILDPLATFORM node:22-alpine AS cli
 WORKDIR /cli
-RUN npm pack @wecom/cli-linux-x64@1.3.0 && tar xzf *.tgz
+ARG TARGETARCH
+# 按目标架构选择对应 CLI 包，避免 arm64 镜像内打入 x86_64 二进制导致 exec format error
+RUN case "${TARGETARCH}" in \
+      amd64) PKG="@wecom/cli-linux-x64@1.3.0" ;; \
+      arm64) PKG="@wecom/cli-linux-arm64@1.3.0" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" && exit 1 ;; \
+    esac && \
+    npm pack "${PKG}" && tar xzf *.tgz
 
 # 阶段 4：运行镜像（按目标平台自动匹配 amd64 / arm64）
 # 本阶段不含任何 RUN，因此构建 arm64 镜像时无需 QEMU 模拟

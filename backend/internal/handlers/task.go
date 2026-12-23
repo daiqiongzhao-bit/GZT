@@ -103,7 +103,7 @@ func isRunning(t models.Task) bool {
 	if grace <= 0 {
 		return false // 0 = 到点即逾期，没有「正在执行」的缓冲
 	}
-	now := time.Now()
+	now := config.Now()
 	if now.Before(start) {
 		return false // 还没到点（此时属于 soon_overdue 或尚未到期）
 	}
@@ -117,7 +117,7 @@ func runningLeftMinutes(t models.Task) int {
 	if start.IsZero() {
 		return 0
 	}
-	now := time.Now()
+	now := config.Now()
 	if now.Before(start) {
 		return 0 // 还没到点，不存在「剩余执行时间」
 	}
@@ -174,7 +174,7 @@ func isStarting(t models.Task) bool {
 	if lead <= 0 {
 		return false
 	}
-	now := time.Now()
+	now := config.Now()
 	if !now.Before(start) {
 		return false // 已到点，属于 running / overdue 窗口
 	}
@@ -188,7 +188,7 @@ func startingInMinutes(t models.Task) int {
 		return 0
 	}
 	start := taskStartTime(t)
-	left := start.Sub(time.Now())
+	left := start.Sub(config.Now())
 	m := int(left / time.Minute)
 	if left%time.Minute > 0 {
 		m++
@@ -581,7 +581,7 @@ func isWeekDayMatch(days string) bool {
 		return true
 	}
 	// time.Weekday(): Sunday=0 … Saturday=6 → 转 1=周一 … 7=周日
-	w := (int(time.Now().Weekday()) + 6) % 7
+	w := (int(config.Now().Weekday()) + 6) % 7
 	wd := w + 1
 	return set[wd]
 }
@@ -613,7 +613,7 @@ func sortTasksByUrgency(list []models.Task) {
 	if len(list) < 2 {
 		return
 	}
-	nowStr := time.Now().Format("2006-01-02T15:04")
+	nowStr := config.Now().Format("2006-01-02T15:04")
 	sort.SliceStable(list, func(a, b int) bool {
 		ta, tb := list[a], list[b]
 		doneA, doneB := ta.Status == models.TaskStatusDone, tb.Status == models.TaskStatusDone

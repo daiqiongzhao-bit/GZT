@@ -29,6 +29,8 @@ var C *Config
 var (
 	appTZ *time.Location
 	tzMu  sync.RWMutex
+	nowMu sync.RWMutex
+	nowFn = time.Now
 )
 
 // TZ 返回当前生效时区。未显式设置时回退到全局 time.Local，
@@ -45,7 +47,22 @@ func TZ() *time.Location {
 
 // Now 等价于 time.Now().In(TZ())，按当前生效时区解释当前时刻。
 func Now() time.Time {
-	return time.Now().In(TZ())
+	nowMu.RLock()
+	fn := nowFn
+	nowMu.RUnlock()
+	return fn().In(TZ())
+}
+
+// SetNowFunc 注入时钟函数（主要用于单元测试固定当前时间，避免跨午夜/临界时间抖动）。
+// 传 nil 恢复为系统时钟 time.Now。生产代码不应调用。
+func SetNowFunc(fn func() time.Time) {
+	nowMu.Lock()
+	if fn == nil {
+		nowFn = time.Now
+	} else {
+		nowFn = fn
+	}
+	nowMu.Unlock()
 }
 
 // SetTZ 运行时切换时区。仅更新内部变量，绝不写全局 time.Local（P1-3 修复核心）。
@@ -102,7 +119,7 @@ func Init() error {
 		JWTSecret:  []byte(jwtV),
 		AESKey:     []byte(padKey(aesV)),
 		DBPath:     dbPath,
-		AppVersion: "v0.42.0",
+		AppVersion: "v0.42.2",
 		BackupDir:  getEnv("BACKUP_DIR", "backups"),
 	}
 	return nil

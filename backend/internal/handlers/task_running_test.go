@@ -5,8 +5,22 @@ import (
 	"testing"
 	"time"
 
+	"shiftworkbench/internal/config"
 	"shiftworkbench/internal/models"
 )
+
+// useFixedNow 注入固定时钟（中午 12:00），避免「now.Add(60m).Format("15:04")」
+// 在每天 23:00 之后跨午夜回绕成当天凌晨而导致误报逾期，同时消除临界时间抖动。
+func useFixedNow(t *testing.T) time.Time {
+	t.Helper()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, config.TZ())
+	config.SetNowFunc(func() time.Time { return now })
+	t.Cleanup(func() {
+		config.SetNowFunc(nil)
+		graceMinutesCache = -2
+	})
+	return now
+}
 
 // TestDailyTaskRunningWindow v0.14.1：每日任务的四段状态机
 //
@@ -26,9 +40,8 @@ import (
 func TestDailyTaskRunningWindow(t *testing.T) {
 	// 直接注入宽限期，避免依赖数据库
 	graceMinutesCache = 30
-	defer func() { graceMinutesCache = -2 }()
 
-	now := time.Now()
+	now := useFixedNow(t)
 	// 相对当前时间构造每日任务，覆盖四个窗口
 	mk := func(offsetMin int) models.Task {
 		return models.Task{
@@ -81,9 +94,8 @@ func TestDailyTaskRunningWindow(t *testing.T) {
 // 且窗口外的任务返回 0，避免界面出现无意义文案。
 func TestStartingInMinutes(t *testing.T) {
 	graceMinutesCache = 30
-	defer func() { graceMinutesCache = -2 }()
 
-	now := time.Now()
+	now := useFixedNow(t)
 	soon := models.Task{
 		Type:   models.TaskTypeDaily,
 		Time:   now.Add(10 * time.Minute).Format("15:04"),
@@ -107,9 +119,8 @@ func TestStartingInMinutes(t *testing.T) {
 // 单次/月度任务的 deadline 就是截止时刻，已由 soon_overdue 覆盖，不应再叠一层。
 func TestStartingOnlyForDaily(t *testing.T) {
 	graceMinutesCache = 30
-	defer func() { graceMinutesCache = -2 }()
 
-	dl := time.Now().Add(10 * time.Minute).Format("2006-01-02T15:04")
+	dl := useFixedNow(t).Add(10 * time.Minute).Format("2006-01-02T15:04")
 	for _, typ := range []string{models.TaskTypeOnce, models.TaskTypeMonthly} {
 		task := models.Task{Type: typ, Deadline: dl, Status: models.TaskStatusTodo}
 		if isStarting(task) {
@@ -121,9 +132,8 @@ func TestStartingOnlyForDaily(t *testing.T) {
 // TestRunningLeftMinutes 正在执行时应给出剩余分钟数，用于提示「还剩约 N 分钟」。
 func TestRunningLeftMinutes(t *testing.T) {
 	graceMinutesCache = 30
-	defer func() { graceMinutesCache = -2 }()
 
-	now := time.Now()
+	now := useFixedNow(t)
 	task := models.Task{
 		Type:   models.TaskTypeDaily,
 		Time:   now.Add(-10 * time.Minute).Format("15:04"),
@@ -148,9 +158,8 @@ func TestRunningLeftMinutes(t *testing.T) {
 // TestRunningIgnoresDone 已完成的任务不进入「正在执行」，避免已完成的活在界面上闪蓝标。
 func TestRunningIgnoresDone(t *testing.T) {
 	graceMinutesCache = 30
-	defer func() { graceMinutesCache = -2 }()
 
-	now := time.Now()
+	now := useFixedNow(t)
 	task := models.Task{
 		Type:     models.TaskTypeDaily,
 		Time:     now.Add(-10 * time.Minute).Format("15:04"),
@@ -165,9 +174,8 @@ func TestRunningIgnoresDone(t *testing.T) {
 // TestZeroGraceNoRunningWindow 宽限期为 0（到点即逾期）时不存在执行窗口。
 func TestZeroGraceNoRunningWindow(t *testing.T) {
 	graceMinutesCache = 0
-	defer func() { graceMinutesCache = -2 }()
 
-	now := time.Now()
+	now := useFixedNow(t)
 	task := models.Task{
 		Type:   models.TaskTypeDaily,
 		Time:   now.Add(-1 * time.Minute).Format("15:04"),
@@ -189,13 +197,11 @@ func TestZeroGraceNoRunningWindow(t *testing.T) {
 // 10:00 之后还会一直标「逾期」，首页与导航角标的逾期数也跟着虚高。
 func TestWeeklyTaskRespectsWeekDays(t *testing.T) {
 	graceMinutesCache = 30
-	defer func() { graceMinutesCache = -2 }()
 
+	now := useFixedNow(t)
 	// 1=周一 … 7=周日；other 取一个「不是今天」的星期
-	today := (int(time.Now().Weekday())+6)%7 + 1
+	today := (int(now.Weekday())+6)%7 + 1
 	other := today%7 + 1
-
-	now := time.Now()
 	mk := func(days string, offsetMin int) models.Task {
 		return models.Task{
 			Type:     models.TaskTypeDaily,
