@@ -19,74 +19,30 @@
 
 ## 发布方式
 
-使用项目根目录的 `release.sh`，不要手动打 tag：
+通过 Git 标签（tag）触发 GitHub Actions 自动构建发布，**不使用手工本地构建推送脚本**（旧 `release.sh` 已废弃移除，避免与 Actions 重复构建同一 tag）：
 
-```bash
-./release.sh patch            # 修复：v0.6.0 -> v0.6.1
-./release.sh minor            # 功能：v0.6.0 -> v0.7.0
-./release.sh major            # 正式：v0.6.0 -> v1.0.0
-./release.sh minor --deploy   # 顺带重启线上容器（线上会短暂中断）
-```
+1. 修改 `backend/internal/config/config.go` 的 `AppVersion`（版本号唯一真相源）；
+2. 运行 `python3 tools/pack_extension.py` 同步插件 manifest / zip 与前端 `package.json` 版本；
+3. 本地跑通 `go vet ./...` 和 `go test ./...`；
+4. 提交后打同名 annotated tag（如 `v0.42.3`），推送 `main` 与 tag；
+5. GitHub Actions 先执行测试门禁，通过后自动构建并推送 `linux/amd64` + `linux/arm64` 双架构镜像到 Docker Hub。
 
-脚本会自动完成：校验工作区干净 → 校验分支与远端同步 → 计算版本号 → 打 tag
-→ 推送 GitHub → 构建镜像 → 推送 Docker Hub（版本标签 + `latest`）。
+完整步骤与注意事项见 [DEV_WORKFLOW.md](./DEV_WORKFLOW.md)。CI 会强制校验 git tag 与 `AppVersion` 一致。
 
-**不加 `--deploy` 时只推送镜像，不重启容器**，线上仍运行旧版本，可自行择时上线。
+## 密钥与重启须知
 
-## v1.0.0 正式版验收标准
-
-达到以下全部条件后，发布 `v1.0.0`：
-
-- [ ] 时区处理稳定（无跨时区任务/推送时间错误）
-- [ ] 推送功能稳定（当班提醒、艾特、去重均正常）
-- [ ] 权限与在线用户监控稳定
-- [ ] 数据备份与恢复验证通过
-- [ ] 连续 2 周无 P0 级缺陷，且期间只发过修复版
-
-## AES 密钥的历史遗留问题（2026-08-29 已修复）
-
-容器启动若没注入 `AES_KEY`，代码会静默回退到默认值 `shift-workbench-aes-key-2024`。
-**这套系统早期就是这样跑的**，所以库里的加密数据（Webhook 地址、SMTP 密码、备份远端目录）
-很长一段时间都是用默认密钥加密的。
-
-2026-08-29 修正密钥注入后，应用改用 `/opt/swb/swb.env` 里的真密钥解密，
-解不开历史密文 → 企业微信推送报「解密失败」，提醒直接发不出去。
-
-**已处理**：把 Webhook 地址用默认密钥解出、改用真密钥重新加密后写回（改动前已备份数据库）。
-其余加密字段当时均为空，无需迁移。
-
-**以后若再遇到「解密失败」**，说明密文与当前密钥不匹配，迁移方法：
-
-```python
-# 用旧密钥解出明文，再用 /opt/swb/swb.env 里的 AES_KEY 重新加密写回。
-# 格式与 db/crypto.go 一致：base64(nonce12 + ciphertext + tag16)，AES-256-GCM。
-```
-
-涉及字段：`webhooks.url`、`webhooks.secret`、`settings.smtp_pass`、备份配置的远端目录。
-
-## 上线前必查（血泪教训）
-
-容器必须注入 `JWT_SECRET` / `AES_KEY`，两者来自 `/opt/swb/swb.env`（**不在仓库内**）。
-
-若 compose 启动时没带 `--env-file`，容器会静默回退到代码内默认密钥，后果是：
-
-1. **全员令牌失效** —— 所有已登录用户被登出；
-2. **AES 加密数据解不开** —— SMTP 密码、Webhook 地址等取值为空，通知静默失效。
-
-`release.sh` 已内置防护：找不到环境变量文件、或文件里缺这两个键，直接拒绝发布；
-部署后还会回读容器环境变量做自检，未注入则报错退出。
-
-手动重启容器时务必带参数：
-
-```bash
-cd /root/GZT && docker compose --env-file /opt/swb/swb.env up -d
-```
+- 应用启动时会检查密钥强度；未通过环境变量显式配置 `JWT_SECRET` / `AES_KEY` 时，首次启动会在数据卷自动生成强随机密钥并持久化到 `secrets.env`，后续重启自动复用。
+- **不要对已有数据卷随意更换密钥**：更换会导致全员登录令牌失效，且历史 AES 加密数据（Webhook 地址、SMTP 密码等）无法解密。
+- 使用 Docker Compose 重启/升级时，在部署目录执行：
+  ```bash
+  docker compose up -d
+  ```
+  升级版本请同时确认 compose 中镜像 tag 或 `AppVersion` 符合预期；删除数据卷目录会导致数据丢失，切勿操作。
 
 ## 当前状态
 
-- 最新版本：`v0.21.18`
-- 已发布版本：v0.21.18
-- 历史说明：v0.1.0 ~ v0.6.0 期间功能与修复混编，未按此规则拆分；v0.7.0 同样混编了修复与新功能（移动端菜单、勾选框、每月任务筛选 + 工号、企业 Logo）。自 v0.8.0 起严格执行「一次发布只做一件事」。
+- 当前版本以 `backend/internal/config/config.go` 的 `AppVersion` 为准（可通过服务 `/api/version` 或界面左下角查询）。
+- 自 v0.8.0 起执行「一次发布只做一件事」；自接入 GitHub Actions 测试门禁后，测试未通过的提交不会产出新镜像。
 
 ## 版本记录
 

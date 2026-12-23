@@ -74,7 +74,7 @@
         </div>
         <div>
           <label class="fld">异地备份目录（可选，留空仅本地）</label>
-          <input v-model="cfg.remote_dir" class="glass-input" placeholder="如 /opt/swb/remote-backup" :disabled="!auth.isSuper" />
+          <input v-model="cfg.remote_dir" class="glass-input" placeholder="如 /data/remote-backup" :disabled="!auth.isSuper" />
         </div>
       </div>
       <button v-if="auth.isSuper" class="btn primary" :disabled="savingCfg" @click="saveCfg">

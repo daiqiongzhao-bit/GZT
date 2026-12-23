@@ -292,7 +292,7 @@ python3 tests/verify_v0140.py       # 班表无账号警告 + 账号=工号
 | v0.0.2 | 修复 | 清理过期版本化体检脚本、任务完成/重开幂等 |
 | v0.0.1 | 初始 | 全新起点：班表管理、任务（每日/月度/单次 + 周期自动重置）、Webhook 定时推送与 @、RBAC 三级权限、账号 = 工号、手机号归一化、导入导出、PWA 三端 + 浏览器插件、推送名单与 @ 分离（in_group 标记） |
 
-> 语义化版本说明：v0.0.1–v0.0.5 → v0.1.0 → v0.2.0 → v0.2.1 → v0.2.2 → v0.3.0 → v0.4.0 → v0.5.0 → v0.6.0 → v0.7.0，release.sh 从最新 tag 自动 bump。
+> 语义化版本说明见 [VERSION.md](./VERSION.md)；版本号唯一来源为 `backend/internal/config/config.go` 的 `AppVersion`。
 
 ---
 
@@ -301,6 +301,6 @@ python3 tests/verify_v0140.py       # 班表无账号警告 + 账号=工号
 生产环境以 Docker Compose 方式运行，直接拉取镜像 `daiqiongzhao/gzt:latest` 即可，无需本地构建。
 该镜像为 **amd64 + arm64 双架构 manifest list**，同一条 compose 配置可在 x86 服务器与 ARM 设备上通用。
 
-发布流程见 `release.sh`：语义化版本 tag → GitHub → Docker Hub（**同时产出 amd64 + arm64 多架构镜像**）→ 重启容器。每个版本都会留下语义化 tag（如 `v0.2.2`），回滚时把 compose 里的 `latest` 换成对应版本号即可。
+发布流程见 [DEV_WORKFLOW.md](./DEV_WORKFLOW.md)：修改 `AppVersion` 并打同名语义化 tag 推送 → GitHub Actions 测试门禁通过后自动构建推送 Docker Hub（**同时产出 amd64 + arm64 多架构镜像**）。每个稳定版本都会留下语义化 tag（如 `v0.42.2`），回滚时把 compose 里的镜像 tag 换成对应版本号即可。
 
 详细安装部署步骤（服务器要求、Docker/二进制两种方式、Nginx 反代、品牌配置等）见 [DEPLOY.md](./DEPLOY.md)。

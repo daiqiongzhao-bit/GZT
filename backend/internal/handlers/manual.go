@@ -29,8 +29,9 @@ var reLegacyManualTitle = regexp.MustCompile(`^GZT 操作使用手册 v\d+\.\d+\
 // 手册种入知识库（v0.16.0）
 //
 // 设计要点：
-//  1. 手册 PDF 随前端产物一起被 //go:embed 编入二进制，由 main.go 读出后交给本函数；
-//     这样 NAS / 离线部署也无需额外拷贝文件。
+//  1. 手册 PDF 随镜像/安装包放在文件系统（Docker 镜像内默认 /usr/local/share/gzt/manual.pdf），
+//     由 main.go 经 ReadManualPDF 读出后交给本函数：不嵌入二进制，避免十余 MB PDF 撑大程序，
+//     NAS / 离线部署同样开箱可用。
 //  2. 每个 App 版本**只在首次启动时种入一次**：Setting.ManualSeededVersion 记录已种版本。
 //     于是管理员把该知识条目删除后，同一版本内不会被自动重建；升级到新版本时会重新补齐。
 //  3. 条目以「全公司可见」（ScopePublic）种入，保证人人可读；创建者记为超级管理员。
@@ -45,6 +46,38 @@ type SeedManualResult struct {
 	Size    int64
 }
 
+// manualPDFPath 按优先级查找手册 PDF 文件路径：
+//  1. MANUAL_PDF_PATH 环境变量显式指定；
+//  2. Docker 镜像内置路径 /usr/local/share/gzt/manual.pdf；
+//  3. 本地开发 / 直接运行单二进制时的相对目录（含仓库根目录与 backend/ 子目录两种工作目录）。
+func manualPDFPath() string {
+	var cands []string
+	if p := strings.TrimSpace(os.Getenv("MANUAL_PDF_PATH")); p != "" {
+		cands = append(cands, p)
+	}
+	cands = append(cands,
+		"/usr/local/share/gzt/manual.pdf",
+		"manual.pdf",
+		filepath.Join("docs", "manual.pdf"),
+		filepath.Join("..", "docs", "manual.pdf"),
+	)
+	for _, p := range cands {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// ReadManualPDF 从文件系统读取手册 PDF；未找到时返回错误，调用方据此跳过种入或返回 404。
+func ReadManualPDF() ([]byte, error) {
+	p := manualPDFPath()
+	if p == "" {
+		return nil, os.ErrNotExist
+	}
+	return os.ReadFile(p)
+}
+
 // randHex 生成 n 字节的随机十六进制串（用于不可猜测的附件存储名）。
 func randHex(n int) string {
 	b := make([]byte, n)
@@ -55,12 +88,12 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// SeedManualToKnowledge 把内嵌的《GZT 操作使用手册》PDF 种入知识库。
-// pdf 为 nil / 空时直接跳过（例如构建产物里没有手册）。
+// SeedManualToKnowledge 把《GZT 操作使用手册》PDF 种入知识库。
+// pdf 为 nil / 空时直接跳过（例如未找到手册 PDF 文件）。
 func SeedManualToKnowledge(pdf []byte) SeedManualResult {
 	ver := config.C.AppVersion
 	if len(pdf) == 0 {
-		return SeedManualResult{Reason: "未找到内嵌手册文件"}
+		return SeedManualResult{Reason: "未找到手册 PDF 文件"}
 	}
 
 	// 已种入过当前版本 → 不再重复（管理员删除后同版本内不重建）
@@ -172,6 +205,7 @@ func findSeededManuals() []models.KnowledgeEntry {
 //   - 再在 Go 侧用严格锚定正则 ^GZT 操作使用手册 v\d+\.\d+\.\d+$ 二次筛选，
 //     从而排除像「GZT 操作使用手册 我的补充笔记」这类同前缀的人工条目（B1）；
 //   - **不加 owner 过滤**：按 owner 过滤正是 B2 的成因（换超管后老行匹配不上）。
+//
 // 幂等：打完标记后下次调用不再命中候选。
 func backfillLegacySeededManuals() {
 	var candidates []models.KnowledgeEntry

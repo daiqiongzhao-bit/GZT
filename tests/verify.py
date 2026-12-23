@@ -10,7 +10,7 @@ import urllib.request
 import datetime
 
 BASE = 'http://127.0.0.1:8090'
-DB = '/opt/swb/data/swb.db'
+DB = os.environ.get('SWB_DB', './swb.db')
 ok, fail = 0, 0
 
 

@@ -27,7 +27,7 @@ RUN VERSION=$(grep -oE 'AppVersion: *"v[0-9]+\.[0-9]+\.[0-9]+"' backend/internal
     exit 0
 
 # 阶段 2：编译后端（嵌入前端产物，按目标架构交叉编译）
-FROM --platform=$BUILDPLATFORM golang:1.21-alpine AS backend
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS backend
 ARG TARGETARCH
 ARG GOPROXY=https://proxy.golang.org,direct
 WORKDIR /app/backend
@@ -63,10 +63,12 @@ RUN chmod +x /usr/local/bin/wecom-cli
 RUN apk add --no-cache util-linux
 WORKDIR /data
 COPY --from=backend /out/app /usr/local/bin/swb
+COPY docs/manual.pdf /usr/local/share/gzt/manual.pdf
 EXPOSE 8080
 VOLUME ["/data"]
 ENV APP_PORT=8080 \
     DB_PATH=/data/swb.db \
+    MANUAL_PDF_PATH=/usr/local/share/gzt/manual.pdf \
     HOME=/root \
     WECOM_CLI=/usr/local/bin/wecom-cli \
     WECOM_CONFIG_DIR=/root/.config/wecom \

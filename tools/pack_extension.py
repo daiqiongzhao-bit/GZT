@@ -45,6 +45,7 @@ EXCLUDE_DIR_PARTS = {"__MACOSX"}
 ROOT = Path(__file__).resolve().parent.parent
 EXT_DIR = ROOT / "extension"
 MANIFEST = EXT_DIR / "manifest.json"
+PKG_JSON = ROOT / "frontend" / "package.json"
 CONFIG_GO = ROOT / "backend" / "internal" / "config" / "config.go"
 
 # 分发产物：两处保持字节级同步。
@@ -205,6 +206,10 @@ def run(check_only: bool = False) -> int:
         problems: list[str] = []
         if source_manifest_bytes != desired_manifest_bytes:
             problems.append(f"{_rel(MANIFEST)}: version 不是 {version}")
+        if PKG_JSON.is_file():
+            desired_pkg_bytes = render_manifest(PKG_JSON.read_text(encoding="utf-8"), version).encode("utf-8")
+            if PKG_JSON.read_bytes() != desired_pkg_bytes:
+                problems.append(f"{_rel(PKG_JSON)}: version 不是 {version}")
         for out in OUTPUTS:
             if not out.is_file() or out.read_bytes() != zip_bytes:
                 problems.append(f"{_rel(out)}: 需要重新打包")
@@ -220,6 +225,12 @@ def run(check_only: bool = False) -> int:
     if source_manifest_bytes != desired_manifest_bytes:
         MANIFEST.write_bytes(desired_manifest_bytes)
         print(f"[pack] 更新       : {_rel(MANIFEST)} -> version {version}")
+
+    if PKG_JSON.is_file():
+        desired_pkg_bytes = render_manifest(PKG_JSON.read_text(encoding="utf-8"), version).encode("utf-8")
+        if PKG_JSON.read_bytes() != desired_pkg_bytes:
+            PKG_JSON.write_bytes(desired_pkg_bytes)
+            print(f"[pack] 更新       : {_rel(PKG_JSON)} -> version {version}")
 
     for out in OUTPUTS:
         out.parent.mkdir(parents=True, exist_ok=True)

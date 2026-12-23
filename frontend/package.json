@@ -1,6 +1,6 @@
 {
   "name": "shift-workbench-frontend",
-  "version": "0.21.18",
+  "version": "0.42.2",
   "private": true,
   "type": "module",
   "scripts": {

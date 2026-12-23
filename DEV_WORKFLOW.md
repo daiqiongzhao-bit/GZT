@@ -1,124 +1,78 @@
-# GZT 开发运维工作流（服务器版）
+# GZT 开发与发布工作流
 
-> 适用前提：本地仓库已删除，**所有开发/提交/推送都在服务器 `49.51.200.165:/opt/gzt-build` 上完成**。
-> 推送到 GitHub 后由 **GitHub Actions 自动构建并推送 Docker 镜像**，本地/客户端只需拉取镜像。
+本文档面向所有开发者（开源仓库通用），介绍本地开发、测试与版本发布流程。构建和镜像推送全部由 GitHub Actions 完成。
 
 ---
 
-## 一、环境概览
+## 一、技术栈与环境要求
 
-| 项 | 值 |
+| 项 | 说明 |
 |---|---|
-| 服务器 | `root@49.51.200.165`（主机名 `VM-4-14-debian`） |
-| 代码目录 | `/opt/gzt-build`（git remote → `daiqiongzhao-bit/GZT`） |
-| 当前版本 | 以 `backend/internal/config/config.go` 的 `AppVersion` 为准（`/api/version` 可查） |
-| 数据目录 | `/opt/swb/data`（线上容器已停用，改由使用方本地拉取镜像部署） |
-| 镜像 | `daiqiongzhao/gzt:{latest \| vX.Y.Z}`，双架构 `linux/amd64` + `linux/arm64` |
-| 自动构建 | `.github/workflows/docker.yml`，secrets 已配置 `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` |
+| 后端 | Go（版本以 `backend/go.mod` 为准）+ Gin + GORM + SQLite |
+| 前端 | Vue 3 + Vite + pnpm 9 |
+| 容器 | Docker / Docker Compose |
+| 唯一镜像仓库 | Docker Hub：`daiqiongzhao/gzt`（`linux/amd64` + `linux/arm64`） |
 
-版本号**唯一真相源**是 `config.go` 的 `AppVersion`，`/api/version` 返回它，Dockerfile 构建时也从它注入前端。其他位置（`package.json` / `manifest.json` / git tag）只是元数据或发布标记，不作为依据。
+版本号**唯一真相源**是 `backend/internal/config/config.go` 的 `AppVersion`（`vX.Y.Z`）。
+`/api/version`、前端界面左下角版本、镜像 tag 都以此为准。
+`extension/manifest.json`、两份 `extension.zip` 以及 `frontend/package.json` 的 `version` 由 `tools/pack_extension.py` 自动同步/检查，不要手工单独改某一处。
 
 ---
 
 ## 二、日常开发流程
 
-```bash
-cd /opt/gzt-build
+1. 克隆仓库到任意本地目录：`git clone https://github.com/daiqiongzhao-bit/GZT.git && cd GZT`
+2. 修改后端 Go 或前端 Vue 代码。
+3. 如果改动了 `extension/` 下任何文件，或要升级版本号，执行插件打包脚本（同时会同步 `frontend/package.json` 的 `version`）：
+   ```bash
+   python3 tools/pack_extension.py
+   ```
+4. **提交前本地自测**：
+   ```bash
+   cd backend && go vet ./... && go test ./... -count=1
+   cd ../frontend && pnpm install --frozen-lockfile && pnpm build
+   ```
+5. 提交并推送到 `main`：
+   ```bash
+   git add -A
+   git commit -m "feat/fix: 改动说明"
+   git push origin main
+   ```
+6. 推送后 GitHub Actions 会自动执行 `test`（插件包一致性检查、前端构建、`go vet`、`go test`）和 `build`（测试通过后构建推送 `latest` 双架构镜像）。可在仓库 **Actions** 页面查看结果，或使用 GitHub CLI：
+   ```bash
+   gh run list --repo daiqiongzhao-bit/GZT --limit 5
+   ```
 
-# 1. 改代码（后端 Go / 前端 Vue 均可）
-
-# 2. 本地测试（至少跑 handlers 包；改动面大时跑全量）
-cd backend && go test ./internal/handlers/ -count=1
-# 或： go test ./... -count=1
-
-# 3. 提交并推送
-cd /opt/gzt-build
-git add -A
-git commit -m "feat/fix: 改动说明"
-git push origin main        # 推送后 GitHub Actions 自动构建 → 更新 latest
-```
-
-**注意**：workflow 里**没有跑测试**，测试必须在 push 前本地完成（见上第 2 步）。
-
----
-
-## 三、版本发布流程
-
-版本号规则见 `VERSION.md`（bug 修复 → 修订号 +1；新功能 → 次版本 +1 且修订号归零；一次发布只做一件事）。发布步骤如下：
-
-```bash
-cd /opt/gzt-build
-
-# 1. 升版本号（唯一真相源）
-sed -i 's/AppVersion: "v0.41.22"/AppVersion: "v0.41.23"/' backend/internal/config/config.go
-
-# 2. 同步 compose 镜像 pin（使用方按 tag 部署时用）
-sed -i 's|daiqiongzhao/gzt:v0.41.22|daiqiongzhao/gzt:v0.41.23|' docker-compose.yml
-
-# 3. 提交版本号
-git add -A && git commit -m "chore: 版本号升至 v0.41.23"
-
-# 4. 打 tag 并推送（tag 推送触发 Actions 构建 版本tag + latest）
-git tag -a v0.41.23 -m "v0.41.23"
-git push origin main
-git push origin v0.41.23
-```
-
-### ⚠️ 不要再跑 `release.sh`
-
-`VERSION.md` 里"使用 release.sh、不要手动打 tag"是**旧流程，已过时**。原因：
-
-- `release.sh` 会自己 `git tag` + `git push` + 本地 `buildx build --push`，与 GitHub Actions **重复构建同一 tag**（浪费且 digest 不一致）；
-- `release.sh --deploy` 还会尝试重启**已停用的线上容器**（`shift-workbench`）。
-
-**新流程以本文档为准**：版本号手动改 `config.go` → 打 tag → push，构建交给 GitHub Actions。
+> 注意：`test` 和 `build` 是两个独立步骤，Actions 工作目录里不会自动把 `frontend/public` 之外的手工产物带进去，因此插件 zip 务必先本地运行 `pack_extension.py` 再提交，否则 CI 的 `pack_extension.py --check` 会直接拦截。
 
 ---
 
-## 四、自动构建机制
+## 三、版本发布流程（稳定版 tag）
 
-workflow 文件：`.github/workflows/docker.yml`
+版本号规则见 `VERSION.md`。发布步骤：
 
-| 触发事件 | 构建的镜像 tag |
-|---|---|
-| `push` 到 `main` | `daiqiongzhao/gzt:latest` |
-| `push` `v*.*.*` 标签 | `daiqiongzhao/gzt:<版本>` + `latest` |
-
-- 构建平台：`linux/amd64,linux/arm64`（buildx，无需 QEMU）
-- 版本注入：Dockerfile 从 `config.go` 读取 `AppVersion`，tag 与 `/api/version` 保持一致
-- 凭据：`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` 已通过 GitHub API 加密写入仓库 secrets，**不要删除**
-
-查看构建状态：
-
-```bash
-# GitHub 网页：仓库 → Actions 标签页
-# 或用 API（服务器上已配置 git credential）：
-USER=$(sed -E 's#https://([^:]+):.*#\1#' /root/.git-credentials | head -1)
-PASS=$(sed -E 's#https://[^:]+:([^@]+)@.*#\1#' /root/.git-credentials | head -1)
-curl -s -u "$USER:$PASS" "https://api.github.com/repos/daiqiongzhao-bit/GZT/actions/runs?per_page=5"
-```
+1. 修改 `backend/internal/config/config.go` 的 `AppVersion` 为新版本号（例如 `v0.42.3`）。
+2. 同步根目录 `docker-compose.yml` 的镜像 pin（如 `image: daiqiongzhao/gzt:v0.42.3`）。
+3. 运行打包脚本，同步插件 manifest / zip 与前端 `package.json` 版本：
+   ```bash
+   python3 tools/pack_extension.py
+   ```
+4. 跑通本地测试（同上文「日常开发流程」第 4 步）。
+5. 提交、打同名 annotated tag 并推送：
+   ```bash
+   git add -A && git commit -m "chore: 版本号升至 v0.42.3"
+   git tag -a v0.42.3 -m "v0.42.3"
+   git push origin main
+   git push origin v0.42.3
+   ```
+   - Git tag 与 `config.go` 的 `AppVersion` **必须完全一致**，CI 会强制校验，不一致会拒绝构建，防止 tag 与 `/api/version` 错位或覆盖旧版本镜像。
+   - tag 推送触发 CI 构建并推送 `daiqiongzhao/gzt:v0.42.3` 和 `daiqiongzhao/gzt:latest` 双架构镜像。
 
 ---
 
-## 五、使用方拉取部署
+## 四、部署与数据说明
 
-```bash
-# 最新开发版（push main 后自动更新）
-docker pull daiqiongzhao/gzt:latest
-
-# 指定稳定版本
-docker pull daiqiongzhao/gzt:v0.41.22
-```
-
-`docker-compose.yml` 模板、环境变量、首次登录、备份恢复等见 `DEPLOY.md`。启动后界面左下角应显示对应版本号。
-
----
-
-## 六、注意事项
-
-1. **测试先行**：workflow 不跑测试，push 前务必本地 `go test ./internal/handlers/`。
-2. **版本号单一来源**：只改 `config.go` 的 `AppVersion`，其他位置不必手动同步。
-3. **数据卷勿删**：`/opt/swb/data` 含数据库与自动生成的密钥 `secrets.env`，删除会导致旧会话/密文作废。
-4. **本地无仓库**：`/workspace/shift-workbench` 已删除，不要在沙箱本地找代码；所有操作 SSH 到服务器进行。
-5. **构建耗时**：多架构构建约数分钟；推送后用 `docker manifest` 或 GitHub Actions 状态确认结果。
-6. **镜像 tag 差异**：`latest` 由 `push main` 滚动更新；版本 tag 只在打 tag 时生成，两者内容一致但构建批次可能不同，属正常。
+- 部署模板见根目录 `docker-compose.yml` 和 [DEPLOY.md](./DEPLOY.md)。
+- 容器内数据目录为 `/data`（数据库、`secrets.env` 自动生成的密钥、知识库附件都在这里），**切勿在升级时删除挂载的数据卷目录**，否则会导致数据丢失、已有会话失效和加密配置无法解密。
+- 使用方升级：把 compose 里的镜像 tag 改成目标版本（如 `daiqiongzhao/gzt:v0.42.3`），执行 `docker compose pull && docker compose up -d`；回滚时把 tag 改回旧版本号即可。
+- 镜像通过 `pack_extension.py` 打包的 `extension.zip` 供网页端「下载插件」分发；操作手册 PDF 位于镜像 `/usr/local/share/gzt/manual.pdf`（可用 `MANUAL_PDF_PATH` 环境变量覆盖路径），不嵌入二进制。

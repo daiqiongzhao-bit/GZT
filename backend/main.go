@@ -86,14 +86,14 @@ func main() {
 	}
 	// 手册随版本种入知识库（v0.16.0）：每版本仅首次启动种入一次，
 	// 管理员删除后同版本内不再重建，升级到新版本时会重新补齐。
-	if pdf, err := fs.ReadFile(webFS, "web/dist/manual.pdf"); err == nil {
+	if pdf, err := handlers.ReadManualPDF(); err == nil && len(pdf) > 0 {
 		if r := handlers.SeedManualToKnowledge(pdf); r.Seeded {
 			logger.Info("server", "操作手册已种入知识库：%s（条目 #%d，%d 字节）", r.Title, r.EntryID, r.Size)
 		} else {
 			logger.Info("server", "操作手册未种入知识库：%s", r.Reason)
 		}
 	} else {
-		logger.Info("server", "未找到内嵌操作手册（web/dist/manual.pdf），跳过种入")
+		logger.Info("server", "未找到操作手册 PDF（MANUAL_PDF_PATH / /usr/local/share/gzt/manual.pdf），跳过种入")
 	}
 	// 应用系统配置的时区（默认 Asia/Shanghai，可在设置中修改）
 	var st models.Setting
@@ -120,6 +120,18 @@ func main() {
 	// 健康检查（供 Docker healthcheck / 群晖 Container Manager 探测，无需登录）
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok", "version": config.C.AppVersion})
+	})
+
+	// 操作手册在线阅读：从文件系统提供 PDF（不再放入 web/dist 随 embed 打包）
+	r.GET("/manual.pdf", func(c *gin.Context) {
+		pdf, err := handlers.ReadManualPDF()
+		if err != nil || len(pdf) == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "操作手册未提供"})
+			return
+		}
+		c.Header("Content-Disposition", `inline; filename="GZT-Manual.pdf"`)
+		c.Header("Cache-Control", "public, max-age=3600")
+		c.Data(http.StatusOK, "application/pdf", pdf)
 	})
 
 	api := r.Group("/api")
@@ -156,7 +168,7 @@ func main() {
 			auth.POST("/auth/change-password", handlers.ChangePassword)
 			auth.POST("/auth/unlock", handlers.UnlockLogin)
 			auth.GET("/dashboard", handlers.Dashboard)
-			auth.GET("/dashboard/trends", handlers.DashboardTrends) // v0.41.2：近 N 天业务量趋势序列
+			auth.GET("/dashboard/trends", handlers.DashboardTrends)                 // v0.41.2：近 N 天业务量趋势序列
 			auth.GET("/openapi.json", system.RequireSuper(), func(c *gin.Context) { // v0.41.6：仅超级管理员可查看
 				c.JSON(http.StatusOK, openapi.Spec())
 			})
@@ -388,7 +400,7 @@ func main() {
 			auth.POST("/backups", handlers.CreateBackupHandler)
 			auth.GET("/backups/:id/download", handlers.DownloadBackupHandler)
 			auth.POST("/backups/:id/restore", handlers.RestoreBackupHandler)
-		auth.POST("/backups/:id/verify", handlers.VerifyBackupHandler)
+			auth.POST("/backups/:id/verify", handlers.VerifyBackupHandler)
 			auth.DELETE("/backups/:id", handlers.DeleteBackupHandler)
 			auth.POST("/backups/import", handlers.ImportBackupHandler)
 			auth.GET("/backup-config", handlers.GetBackupConfigHandler)

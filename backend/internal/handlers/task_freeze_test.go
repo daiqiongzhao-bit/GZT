@@ -61,12 +61,15 @@ func newTaskCtx(t *testing.T, method, path string, id uint, body string, cl *mod
 // 这是到点推送 / 每日汇总 / 手动推送 / 导航角标是否排除该任务的唯一开关。
 func TestFrozenTaskSuppressedFromReminders(t *testing.T) {
 	setupFreezeDB(t)
+	// 固定时钟为 12:00、宽限期 30 分钟：避免凌晨 00:00~00:30 运行时「00:00」仍在宽限期内导致误失败
+	useFixedNow(t)
+	graceMinutesCache = 30
 
 	base := models.Task{
 		Title:  "交接班巡检",
 		Type:   models.TaskTypeDaily,
 		Shift:  "全员",
-		Time:   "00:00", // 早于当前时刻 → 未冻结时应判逾期
+		Time:   "09:00", // 早于固定时刻 12:00 且超过宽限期 → 未冻结时应判逾期
 		Status: models.TaskStatusTodo,
 	}
 

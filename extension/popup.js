@@ -1,7 +1,6 @@
-// v0.17.0：默认地址不再指向 localhost。
-// 历史问题：默认 http://localhost:8080 在普通用户机器上必然连不通，
-// 而失败时只提示「今日无排班」，用户完全看不出是地址错了。
-const DEFAULT_WEB = 'http://49.51.200.165:8090'
+// 开源版默认指向本机标准端口（与 background.js / README 一致，不硬编码私有服务器地址）。
+// 部署到其他地址时可在插件弹窗「服务器地址」设置中修改（自动持久化到 chrome.storage）。
+const DEFAULT_WEB = 'http://localhost:8080'
 let WEB = DEFAULT_WEB
 async function loadBase() {
   const r = await new Promise((res) => chrome.storage.local.get(['swb_base'], res))
