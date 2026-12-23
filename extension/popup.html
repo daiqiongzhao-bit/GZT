@@ -55,14 +55,14 @@
          chrome.runtime.getManifest().version 填充，便于一眼判断是否命中
          Chrome 插件缓存；此处不写死版本号，避免版本漂移。 -->
     <div class="stats stats-5">
-      <div class="stat"><b id="st-today">–</b><span>今日待办</span></div>
-      <div class="stat info"><b id="st-starting">–</b><span>即将开始</span></div>
-      <div class="stat primary"><b id="st-running">–</b><span>执行中</span></div>
-      <div class="stat danger"><b id="st-over">–</b><span>逾期</span></div>
-      <div class="stat"><b id="st-month">–</b><span>本月</span></div>
+      <div class="stat" data-view="today"><b id="st-today">–</b><span>今日待办</span></div>
+      <div class="stat info" data-view="starting"><b id="st-starting">–</b><span>即将开始</span></div>
+      <div class="stat primary" data-view="running"><b id="st-running">–</b><span>执行中</span></div>
+      <div class="stat danger" data-view="overdue"><b id="st-over">–</b><span>逾期</span></div>
+      <div class="stat" data-view="month"><b id="st-month">–</b><span>本月</span></div>
     </div>
 
-    <h3>今日待办</h3>
+    <h3><span id="list-title">今日待办</span><span class="list-sub" id="list-sub"></span></h3>
     <ul id="today-list" class="tasks"></ul>
 
     <div class="foot">

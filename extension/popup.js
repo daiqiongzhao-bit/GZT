@@ -182,66 +182,111 @@ function render(data) {
     $('updated').textContent = '更新于 ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
   }
 
-  // 统计
-  const todayTasks = (dash.today_task_list || tasks.filter((t) => t.due_today)).filter((t) => t.status !== 'done')
-  // v0.41.15：按紧迫度排序——执行中(0) → 即将开始(1) → 逾期(2) → 普通今日(3)，
-  // 同组内再按时间升序。此前直接按服务端返回顺序渲染，导致「执行中 / 即将开始」
-  // 的任务可能排在普通任务后面，用户要点开很久才能找到正在做的活。
-  const taskRank = (t) => {
-    if (t.running && !t.overdue) return 0
-    if (t.starting && !t.running && !t.overdue) return 1
-    if (t.overdue) return 2
-    return 3
+  // v0.42.1：统计与任务列表按当前视图统一渲染（点顶部「逾期」等格子切换）
+  LAST_DATA = data
+  renderList()
+}
+
+let LAST_DATA = null
+let CUR_VIEW = 'today'
+
+const TASK_RANK = (t) => {
+  if (t.overdue) return 0
+  if (t.running && !t.overdue) return 1
+  if (t.starting && !t.running && !t.overdue) return 2
+  return 3
+}
+const taskSortKey = (t) => {
+  const w = t.time ? timeOf('T' + t.time) : timeOf(t.deadline)
+  return w || '99:99'
+}
+const TYPE_CH = { daily: '日', monthly: '月', once: '次' }
+const TYPE_TIP = {
+  daily: '每日任务 · 每天执行',
+  monthly: '月度任务 · 按截止日执行',
+  once: '单次任务'
+}
+
+function computeViews(data) {
+  const dash = data.dash || {}
+  const list = Array.isArray(data.tasks) ? data.tasks : []
+  const pending = list.filter((t) => t.status !== 'done')
+  const baseToday = (dash.today_task_list || list.filter((t) => t.due_today))
+    .filter((t) => t.status !== 'done')
+  // v0.42.1：逾期任务不混进今日待办，点顶部「逾期」单独查看并勾选完成
+  const overdueTasks = pending.filter((t) => t.overdue)
+  const todayTasks = baseToday.filter((t) => !t.overdue)
+  const running = pending.filter((t) => t.running && !t.overdue)
+  const starting = todayTasks.filter((t) => t.starting && !t.running && !t.overdue)
+  const month = (dash.month_task_list || pending.filter((t) => t.due_this_month))
+    .filter((t) => t.status !== 'done')
+  return { overdueTasks, todayTasks, running, starting, month }
+}
+
+function renderList() {
+  if (!LAST_DATA) return
+  const dash = LAST_DATA.dash || {}
+  const v = computeViews(LAST_DATA)
+  const startingCount = (typeof dash.starting_count === 'number')
+    ? dash.starting_count : v.starting.length
+  $('st-today').textContent = v.todayTasks.length
+  $('st-starting').textContent = startingCount
+  $('st-running').textContent = v.running.length
+  $('st-over').textContent = v.overdueTasks.length
+  $('st-month').textContent = v.month.length
+
+  const BACK = '<a id="back-today">← 返回今日待办</a>'
+  const defs = {
+    today:    { title: '今日待办', sub: '', list: v.todayTasks, empty: '🎉 今日无待办' },
+    overdue:  { title: '逾期任务', sub: BACK, list: v.overdueTasks, empty: '✅ 没有逾期任务' },
+    starting: { title: '即将开始', sub: BACK, list: v.starting, empty: '暂无即将开始的任务' },
+    running:  { title: '执行中', sub: BACK, list: v.running, empty: '暂无执行中的任务' },
+    month:    { title: '本月任务', sub: BACK, list: v.month, empty: '暂无本月任务' }
   }
-  const taskSortKey = (t) => {
-    const w = t.time ? timeOf('T' + t.time) : timeOf(t.deadline)
-    return w || '99:99'
-  }
-  todayTasks.sort((a, b) => {
-    const ra = taskRank(a), rb = taskRank(b)
+  const def = defs[CUR_VIEW] || defs.today
+  $('list-title').textContent = def.title
+  $('list-sub').innerHTML = def.sub
+  document.querySelectorAll('.stat').forEach((e) =>
+    e.classList.toggle('active', e.dataset.view === CUR_VIEW))
+  const back = $('back-today')
+  if (back) back.onclick = () => { CUR_VIEW = 'today'; renderList() }
+
+  const ul = $('today-list')
+  ul.innerHTML = ''
+  const arr = def.list.slice()
+  arr.sort((a, b) => {
+    const ra = TASK_RANK(a), rb = TASK_RANK(b)
     if (ra !== rb) return ra - rb
     return taskSortKey(a).localeCompare(taskSortKey(b))
   })
-  const overdue = tasks.filter((t) => t.overdue && t.status !== 'done')
-  const running = tasks.filter((t) => t.running && t.status !== 'done')
-  // 「即将开始」dashboard 已带 starting_count；优先用字段，没有再回退到遍历
-  const startingCount = (typeof dash.starting_count === 'number')
-    ? dash.starting_count
-    : todayTasks.filter((t) => t.starting && !t.running && !t.overdue).length
-  const month = (dash.month_task_list || tasks.filter((t) => t.due_this_month)).filter((t) => t.status !== 'done')
-  $('st-today').textContent = todayTasks.length
-  $('st-starting').textContent = startingCount
-  $('st-running').textContent = running.length
-  $('st-over').textContent = overdue.length
-  $('st-month').textContent = month.length
-
-  // 今日待办列表（可勾选完成）
-  const ul = $('today-list')
-  ul.innerHTML = ''
-  if (!todayTasks.length) {
-    ul.innerHTML = '<li class="empty"><span>🎉 今日无待办</span></li>'
+  if (!arr.length) {
+    ul.innerHTML = '<li class="empty"><span>' + def.empty + '</span></li>'
     return
   }
-  todayTasks.slice(0, 14).forEach((t) => {
+  arr.slice(0, 14).forEach((t) => {
     const li = document.createElement('li')
-    li.className = 'task'
+    li.className = 'task' + (t.overdue ? ' ov' : '')
     li.dataset.id = t.id
     const when = t.time ? timeOf('T' + t.time) : timeOf(t.deadline)
-    // v0.17.0：负责人显示「姓名（工号）」，并补上班次标签。
-    // 弹窗仅 340px 宽，任务行里不再重复班次时间段（顶部班次卡片已有），
-    // 否则「时间 · 姓名（工号） · 09:00-18:00」会被截断成省略号。
     const who = assigneeTextOf(t)
     const shift = String(t.shift || '').trim()
     const metaBits = []
     if (when) metaBits.push(esc(when))
     if (who) metaBits.push(esc(who))
-    // 「全员」= 谁当班谁负责，标出来反而占位，不显示标签
     const showShiftTag = shift && shift !== '全员'
+    const kind = TYPE_CH[t.type] ? t.type : ''
+    const bubble = kind
+      ? '<span class="tyb ' + kind + '" title="' + TYPE_TIP[kind] + '">' + TYPE_CH[kind] + '</span>'
+      : ''
     li.innerHTML =
-      `<button class="ck" title="标记完成" data-id="${t.id}"></button>` +
-      (showShiftTag ? `<span class="sh ${esc(shiftClassOf(shift))}">${esc(shiftLabelOf(shift))}</span>` : '') +
-      `<span class="t"><span class="n">${esc(t.title)}</span>` +
-      `<span class="m">${metaBits.join(' · ')}</span></span>` +
+      bubble +
+      '<button class="ck" title="标记完成" data-id="' + t.id + '"></button>' +
+      (showShiftTag
+        ? '<span class="sh ' + esc(shiftClassOf(shift)) + '" title="' + esc(shiftFullOf(shift)) + '">'
+          + esc(shiftLabelOf(shift)) + '</span>'
+        : '') +
+      '<span class="t"><span class="n">' + esc(t.title) + '</span>' +
+      '<span class="m">' + metaBits.join(' · ') + '</span></span>' +
       (t.overdue ? '<span class="badge">逾期</span>' : '') +
       (t.running && !t.overdue ? '<span class="badge run">执行中</span>' : '') +
       (t.starting && !t.running && !t.overdue ? '<span class="badge start">即将开始</span>' : '')
@@ -265,7 +310,14 @@ function assigneeTextOf(t) {
 function shiftList(s) {
   return String(s || '').split(',').map((x) => x.trim()).filter(Boolean)
 }
+const SHORT_SHIFT = { '早班': '早', '中班': '中', '晚班': '晚', '夜班': '夜', '早晚': '早晚', '全员': '全', '休息': '休' }
+// v0.42.1：固定宽度标签，多班次用单字连写（早中晚/早晚/早中）保证任务名对齐；完整名放 title
 function shiftLabelOf(s) {
+  const list = shiftList(s)
+  if (list.length <= 1) return list[0] || ''
+  return list.map((one) => SHORT_SHIFT[one] || one).join('')
+}
+function shiftFullOf(s) {
   return shiftList(s).join('、')
 }
 function shiftClassOf(s) {
@@ -330,6 +382,7 @@ async function doLogin() {
 $('btn-login').onclick = doLogin
 $('inp-p').onkeydown = (e) => { if (e.key === 'Enter') doLogin() }
 $('inp-u').onkeydown = (e) => { if (e.key === 'Enter') $('inp-p').focus() }
+document.querySelectorAll('.stat').forEach((e) => { e.onclick = () => { CUR_VIEW = e.dataset.view || 'today'; renderList() } })
 $('btn-refresh').onclick = () => refresh()
 $('btn-open-web').onclick = () => chrome.tabs.create({ url: WEB + '/login' })
 $('btn-open-today').onclick = () => chrome.tabs.create({ url: WEB + '/tasks' })
