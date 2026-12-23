@@ -33,7 +33,8 @@ ARG GOPROXY=https://proxy.golang.org,direct
 WORKDIR /app/backend
 COPY backend/go.mod backend/go.sum ./
 RUN GOPROXY=${GOPROXY} go mod download
-COPY --from=frontend /app/backend ./
+COPY backend/ ./
+COPY --from=frontend /app/backend/web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/app .
 
 # 阶段 3：系统依赖（CA 证书 + 时区数据），在原生架构上准备，供多架构镜像共用
