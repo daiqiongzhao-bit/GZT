@@ -236,9 +236,11 @@ h3 .list-sub a { color: #4f46e5; text-decoration: none; cursor: pointer; }
   border-color: transparent;
 }
 .tyb.daily   { background: linear-gradient(145deg,#7cc4ff,#3b82f6); }
+.tyb.weekly  { background: linear-gradient(145deg,#5eead4,#14b8a6); }
 .tyb.monthly { background: linear-gradient(145deg,#c4b5fd,#8b5cf6); }
 .tyb.once    { background: linear-gradient(145deg,#cbd5e1,#94a3b8); }
 .tyb.daily::after   { border-top-color: #3b82f6; }
+.tyb.weekly::after  { border-top-color: #14b8a6; }
 .tyb.monthly::after { border-top-color: #8b5cf6; }
 .tyb.once::after    { border-top-color: #94a3b8; }
 

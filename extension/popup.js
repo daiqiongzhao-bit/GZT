@@ -200,11 +200,17 @@ const taskSortKey = (t) => {
   const w = t.time ? timeOf('T' + t.time) : timeOf(t.deadline)
   return w || '99:99'
 }
-const TYPE_CH = { daily: '日', monthly: '月', once: '次' }
+const TYPE_CH = { daily: '日', weekly: '周', monthly: '月', once: '次' }
 const TYPE_TIP = {
   daily: '每日任务 · 每天执行',
+  weekly: '每周任务 · 按指定星期执行',
   monthly: '月度任务 · 按截止日执行',
   once: '单次任务'
+}
+// v0.42.2：网页端「每周」存为 type=daily + week_days，与前端 typeLabel 口径一致
+function kindOf(t) {
+  if (t.type === 'daily' && String(t.week_days || '').trim()) return 'weekly'
+  return TYPE_CH[t.type] ? t.type : ''
 }
 
 function computeViews(data) {
@@ -274,7 +280,7 @@ function renderList() {
     if (when) metaBits.push(esc(when))
     if (who) metaBits.push(esc(who))
     const showShiftTag = shift && shift !== '全员'
-    const kind = TYPE_CH[t.type] ? t.type : ''
+    const kind = kindOf(t)
     const bubble = kind
       ? '<span class="tyb ' + kind + '" title="' + TYPE_TIP[kind] + '">' + TYPE_CH[kind] + '</span>'
       : ''
