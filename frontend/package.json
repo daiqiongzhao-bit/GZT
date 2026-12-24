@@ -24,7 +24,7 @@
     "@tiptap/extension-text-style": "3.31.3",
     "@tiptap/extensions": "3.31.3",
     "@tiptap/pm": "3.31.3",
-    "@tiptap/starter-kit": "3.31.3",
+    "@tiptap/starter-kit": "3.35.3",
     "@tiptap/vue-3": "3.31.3",
     "axios": "^1.6.8",
     "mind-elixir": "5.15.1",
