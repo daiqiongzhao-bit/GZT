@@ -31,7 +31,9 @@ jobs:
       - name: 设置 Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: 'backend/go.mod'
+          # 显式安装 1.26 最新补丁版（而非 go.mod 的 1.26.0），避免 CI 标准库停留在未打补丁的小版本
+          go-version: '1.26.x'
+          check-latest: true
           cache-dependency-path: backend/go.sum
 
       - name: 设置 Node
