@@ -28,7 +28,7 @@
     "@tiptap/vue-3": "3.31.3",
     "axios": "^1.6.8",
     "mind-elixir": "5.15.1",
-    "naive-ui": "^2.38.1",
+    "naive-ui": "^2.45.3",
     "pinia": "^2.1.7",
     "vue": "^3.4.21",
     "vue-router": "^4.3.0"
