@@ -27,7 +27,7 @@ RUN VERSION=$(grep -oE 'AppVersion: *"v[0-9]+\.[0-9]+\.[0-9]+"' backend/internal
     exit 0
 
 # 阶段 2：编译后端（嵌入前端产物，按目标架构交叉编译）
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS backend
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS backend
 ARG TARGETARCH
 ARG GOPROXY=https://proxy.golang.org,direct
 WORKDIR /app/backend

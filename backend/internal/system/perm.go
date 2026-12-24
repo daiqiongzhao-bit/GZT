@@ -54,7 +54,7 @@ var enforceCache struct {
 }
 
 // EnforceMode 返回当前权限拦截模式：环境变量 RBAC_ENFORCE 优先，其次读 settings.rbac_enforce。
-// 任何异常都回落到 ModeLog（既不静默放开也不突然全站 403，便于排障）。
+// 默认与异常回落均为 ModeOn（fail-closed 正式拦截），避免漏配导致权限闸门形同虚设。
 func EnforceMode() string {
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("RBAC_ENFORCE"))); v != "" {
 		return normalizeMode(v)
@@ -67,7 +67,7 @@ func EnforceMode() string {
 	}
 	enforceCache.mu.RUnlock()
 
-	mode := ModeLog
+	mode := ModeOn
 	if db.DB != nil {
 		var st models.Setting
 		if err := db.DB.Select("rbac_enforce").First(&st, 1).Error; err == nil && st.RbacEnforce != "" {
@@ -85,7 +85,7 @@ func normalizeMode(v string) string {
 	case ModeOff, ModeLog, ModeOn:
 		return v
 	default:
-		return ModeLog
+		return ModeOn
 	}
 }
 
@@ -102,6 +102,14 @@ func SetEnforceMode(mode string) error {
 	enforceCache.mode, enforceCache.at = mode, time.Now()
 	enforceCache.mu.Unlock()
 	return nil
+}
+
+// ResetRuntimeCaches 在数据库整体还原/替换后清空权限与拦截模式缓存，立即按新库重新加载。
+func ResetRuntimeCaches() {
+	BumpPermEpoch()
+	enforceCache.mu.Lock()
+	enforceCache.mode, enforceCache.at = "", time.Time{}
+	enforceCache.mu.Unlock()
 }
 
 // ---------------------------------------------------------------- claims

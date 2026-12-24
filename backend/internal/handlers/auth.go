@@ -37,6 +37,8 @@ func Login(c *gin.Context) {
 	}
 	var user models.User
 	if err := db.DB.Preload("Dept").Where("username = ?", req.Username).First(&user).Error; err != nil {
+		// 用户不存在时也做一次等成本的 bcrypt 校验，避免通过响应时间枚举有效用户名
+		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"), []byte(req.Password))
 		recordLoginFailure(throttleKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误"})
 		return

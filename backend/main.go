@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"shiftworkbench/internal/clientip"
 	"strings"
 	"syscall"
 	"time"
@@ -66,7 +67,7 @@ func main() {
 	if err := system.Migrate(); err != nil {
 		// 迁移失败**不阻塞启动**：这三件事（permissions 唯一索引 / departments 联合唯一 /
 		// ancestors 回填）都属于增强项，失败时表结构仍可用、应用仍能服务；
-		// 而 GuardByPath 默认 log 模式也不会因此误伤任何请求。
+		// 而 GuardByPath 对未声明接口默认拒绝（fail-closed），不会因此静默放开。
 		// 反过来，这里若 Fatal 就等于"一个索引建不出来 → 整站起不来"，代价不成比例。
 		logger.Info("server", "RBAC 迁移未完成（服务继续启动，权限按 fail-closed 处理）: %v", err)
 	}
@@ -115,7 +116,9 @@ func main() {
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(middleware.Recovery(), gin.Logger(), middleware.ErrorLogger(), middleware.CORS())
+	// 与登录限流同源的可信代理配置，防止 Gin 默认信任全部代理导致 c.ClientIP() 可被 XFF 伪造
+	_ = r.SetTrustedProxies(clientip.CIDRs())
+	r.Use(middleware.Recovery(), gin.Logger(), middleware.ErrorLogger(), handlers.RestoreMaintenanceGuard(), middleware.CORS())
 
 	// 健康检查（供 Docker healthcheck / 群晖 Container Manager 探测，无需登录）
 	r.GET("/health", func(c *gin.Context) {
@@ -159,8 +162,7 @@ func main() {
 		// v0.39.0 RBAC：**全部已登录接口**统一过权限闸门（权限在 routeperm.go 集中声明）。
 		// 未在声明表里的接口按 fail-closed 处理 —— 于是"新增了接口却忘了声明"会立刻
 		// 表现为 403 + 自检报警，而不是悄悄放行。
-		// 默认模式 log（只记日志不拦截），因此初次上线不会误伤任何既有流程；
-		// 观察审计日志确认无异常后，再由超管切到 on。
+		// 默认模式 on（fail-closed 正式拦截）；如需灰度观察，超管可在后台切到 log 或用 RBAC_ENFORCE 临时指定。
 		auth.Use(system.GuardByPath())
 		{
 			auth.GET("/auth/me", handlers.Me)

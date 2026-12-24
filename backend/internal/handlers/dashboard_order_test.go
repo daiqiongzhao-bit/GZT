@@ -43,9 +43,8 @@ func setupDashDB(t *testing.T) *gorm.DB {
 func TestDashboardTodayListSortedByTime(t *testing.T) {
 	d := setupDashDB(t)
 
-	now := time.Now()
-	// 用「相对当前时刻」的时间，保证任何时候跑都不受系统时钟影响；
-	// 同一批任务按 HH:MM 单调递增，故期望顺序与真实时钟无关。
+	now := useFixedNow(t)
+	// 固定中午 12:00 基准，避免晚间 now+230m 跨午夜回绕成当天凌晨导致排序错乱；
 	hm := func(delta time.Duration) string { return now.Add(delta).Format("15:04") }
 
 	// 创建顺序刻意与时间顺序错开：晚班 20:00 这条最后创建（正是线上被顶到底部的那条）
@@ -97,7 +96,7 @@ func TestDashboardTodayListSortedByTime(t *testing.T) {
 // TestTaskUrgencyKeyFallsBackToTime 无 deadline 的周期任务（每周等）应按到点时点排序，
 // 不能因为没有 deadline 被一律沉到最底。
 func TestTaskUrgencyKeyFallsBackToTime(t *testing.T) {
-	nowStr := time.Now().Format("2006-01-02T15:04")
+	nowStr := "2026-12-23T07:00" // 固定早上 7 点，顺序确定
 	early := models.Task{Type: "weekly", Time: "08:30"}
 	late := models.Task{Type: "weekly", Time: "18:00"}
 	none := models.Task{Type: "weekly"}

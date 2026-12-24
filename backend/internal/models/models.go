@@ -333,8 +333,10 @@ type Setting struct {
 	// 于是管理员删除该知识条目后不会在同一版本内被自动重建，升级到新版本时才会重新补齐。
 	ManualSeededVersion string `json:"manual_seeded_version" gorm:"size:16"`
 	// RBAC 权限拦截模式（v0.39.0）：off 不校验且不记录 / log 只记录不拦截（观察期）/ on 正式拦截。
-	// 默认 log（观察模式），确认无误后由部署脚本切到 on。可用环境变量 RBAC_ENFORCE 临时覆盖。
-	RbacEnforce string `json:"rbac_enforce" gorm:"size:8;default:'log'"`
+	// 默认 on（正式拦截），超管可在后台显式切到 log/off；环境变量 RBAC_ENFORCE 可临时强制覆盖。
+	RbacEnforce string `json:"rbac_enforce" gorm:"size:8;default:'on'"`
+	// RbacOnMigrated 标记历史默认 log 到 on 的一次性升级是否已执行（防止每次重启覆盖超管手动切回的 log）。
+	RbacOnMigrated bool `json:"-" gorm:"default:false"`
 }
 
 // Log 系统操作日志

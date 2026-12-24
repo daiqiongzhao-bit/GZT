@@ -52,6 +52,13 @@ func Track(token string, userID uint, username, name string, deptID uint, client
 	}
 }
 
+// ClearAll 清空全部在线会话内存记录（数据库整体还原后，旧会话列表不再代表当前库）。
+func ClearAll() {
+	mu.Lock()
+	defer mu.Unlock()
+	m = map[string]*Info{}
+}
+
 // RemoveByUser 清除某用户全部会话（登出 / 强制下线 / 冻结）
 func RemoveByUser(userID uint) {
 	mu.Lock()

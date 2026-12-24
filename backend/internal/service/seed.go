@@ -33,11 +33,13 @@ func Seed() {
 
 	// 企业设置
 	db.DB.Create(&models.Setting{
-		ID:          1,
-		CompanyName: "企业排班任务工作台",
-		Slogan:      "三端同步 · 安全可控 · 无限扩展",
-		Copyright:   "© 2026 企业排班任务工作台",
-		Version:     config.C.AppVersion,
+		ID:             1,
+		CompanyName:    "企业排班任务工作台",
+		Slogan:         "三端同步 · 安全可控 · 无限扩展",
+		Copyright:      "© 2026 企业排班任务工作台",
+		Version:        config.C.AppVersion,
+		RbacEnforce:    "on",
+		RbacOnMigrated: true,
 	})
 
 	db.DB.Create(&models.Log{UserID: super.ID, UserName: super.Name, Action: "系统初始化"})

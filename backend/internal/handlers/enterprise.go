@@ -1167,10 +1167,60 @@ type loginAttempt struct {
 	lockUntil time.Time
 }
 
-var (
-	loginMutex    sync.Mutex
-	loginAttempts = map[string]*loginAttempt{} // key: username|ip
+const (
+	loginWindow         = 10 * time.Minute
+	loginLockDuration   = 15 * time.Minute
+	loginLockThreshold  = 5
+	loginSweepInterval  = time.Minute
+	loginMaxMapEntries  = 20000
+	loginForceSweepSize = 5000
 )
+
+var (
+	loginMutex     sync.Mutex
+	loginAttempts  = map[string]*loginAttempt{} // key: username|ip
+	loginLastSweep time.Time
+)
+
+// sweepLoginAttemptsLocked 清理已过期且未锁定的条目并限制 map 上限（调用方须持有 loginMutex），
+// 防止攻击者用海量不同 username|ip 组合导致内存无限增长。
+func sweepLoginAttemptsLocked(now time.Time) {
+	if len(loginAttempts) == 0 {
+		return
+	}
+	if now.Sub(loginLastSweep) >= loginSweepInterval || len(loginAttempts) >= loginForceSweepSize {
+		loginLastSweep = now
+		for k, a := range loginAttempts {
+			if now.Sub(a.firstTime) > loginWindow && !now.Before(a.lockUntil) {
+				delete(loginAttempts, k)
+			}
+		}
+	}
+	if len(loginAttempts) <= loginMaxMapEntries {
+		return
+	}
+	// 极端洪峰超上限时，淘汰当前未处于锁定期的最老条目
+	type item struct {
+		k  string
+		ft time.Time
+	}
+	cands := make([]item, 0, len(loginAttempts))
+	for k, a := range loginAttempts {
+		if !now.Before(a.lockUntil) {
+			cands = append(cands, item{k, a.firstTime})
+		}
+	}
+	for len(loginAttempts) > loginMaxMapEntries && len(cands) > 0 {
+		oldestIdx := 0
+		for i := 1; i < len(cands); i++ {
+			if cands[i].ft.Before(cands[oldestIdx].ft) {
+				oldestIdx = i
+			}
+		}
+		delete(loginAttempts, cands[oldestIdx].k)
+		cands = append(cands[:oldestIdx], cands[oldestIdx+1:]...)
+	}
+}
 
 // checkLoginThrottle 校验登录限流：同一 账号+IP 10 分钟内失败 5 次，锁定 15 分钟
 // 返回 (locked bool, retryAfter string)
@@ -1178,6 +1228,7 @@ func checkLoginThrottle(key string) (bool, string) {
 	loginMutex.Lock()
 	defer loginMutex.Unlock()
 	now := time.Now()
+	sweepLoginAttemptsLocked(now)
 	a, ok := loginAttempts[key]
 	if !ok {
 		return false, ""
@@ -1194,14 +1245,15 @@ func recordLoginFailure(key string) {
 	loginMutex.Lock()
 	defer loginMutex.Unlock()
 	now := time.Now()
+	sweepLoginAttemptsLocked(now)
 	a, ok := loginAttempts[key]
-	if !ok || now.Sub(a.firstTime) > 10*time.Minute {
+	if !ok || now.Sub(a.firstTime) > loginWindow {
 		loginAttempts[key] = &loginAttempt{count: 1, firstTime: now}
 		return
 	}
 	a.count++
-	if a.count >= 5 {
-		a.lockUntil = now.Add(15 * time.Minute)
+	if a.count >= loginLockThreshold {
+		a.lockUntil = now.Add(loginLockDuration)
 	}
 }
 
@@ -1210,6 +1262,14 @@ func resetLoginFailure(key string) {
 	loginMutex.Lock()
 	defer loginMutex.Unlock()
 	delete(loginAttempts, key)
+}
+
+// clearAllLoginAttempts 数据库整体还原后清空登录失败内存计数，避免旧库锁定状态影响新库账号。
+func clearAllLoginAttempts() {
+	loginMutex.Lock()
+	loginAttempts = map[string]*loginAttempt{}
+	loginLastSweep = time.Time{}
+	loginMutex.Unlock()
 }
 
 // UnlockLogin POST /api/auth/unlock 超管手动解除某账号的登录锁定（清除该账号所有 IP 的锁定记录）

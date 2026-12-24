@@ -16,9 +16,11 @@ import (
 	"shiftworkbench/internal/db"
 	"shiftworkbench/internal/logger"
 	"shiftworkbench/internal/models"
+	"shiftworkbench/internal/session"
+	"shiftworkbench/internal/system"
 
-	"github.com/glebarez/sqlite"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -64,9 +66,9 @@ func parseScopeTag(name string) string {
 
 // backupConfig 自动备份配置，持久化于 <BackupDir>/config.json
 type backupConfig struct {
-	Frequency  string `json:"frequency"`   // none | daily | weekly
-	Retention  int    `json:"retention"`   // 保留份数（含 local）
-	RemoteDir  string `json:"remote_dir"`  // 异地备份目录（可选）
+	Frequency string `json:"frequency"`  // none | daily | weekly
+	Retention int    `json:"retention"`  // 保留份数（含 local）
+	RemoteDir string `json:"remote_dir"` // 异地备份目录（可选）
 }
 
 const backupPrefix = "swb-backup-"
@@ -284,7 +286,7 @@ func enforceRetentionLocked(retention int) {
 		}
 	}
 	sort.Strings(files) // 文件名含时间戳，字典序即时间序
-		if len(files) > retention {
+	if len(files) > retention {
 		for _, old := range files[:len(files)-retention] {
 			_ = os.Remove(filepath.Join(dir, old))
 			_ = os.RemoveAll(filepath.Join(dir, old+".att"))
@@ -351,7 +353,33 @@ func DownloadBackup(c *gin.Context, id string) {
 	c.FileAttachment(path, filepath.Base(id))
 }
 
-// RestoreBackup 从备份还原：先把当前库备份为 .bak-before-restore，再覆盖并重建连接
+// 测试注入点：用于模拟还原后重开数据库失败的场景，生产保持默认 db.Reopen。
+var restoreReopenDB = db.Reopen
+
+// RestoreMaintenanceGuard 在数据库还原窗口内对 /api 普通请求快速返回 503，防止并发读写旧连接或半成品状态。
+func RestoreMaintenanceGuard() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if db.IsRestoring() && strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			p := c.Request.URL.Path
+			if p != "/api/health" && p != "/api/version" {
+				c.Header("Retry-After", "3")
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+					"error":       "系统正在还原备份，请稍后重试",
+					"maintenance": true,
+				})
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
+// RestoreBackup 原子还原备份：
+//  1. 先对源备份做完整性与演练迁移校验，不通过则线上库不动；
+//  2. 用 VACUUM INTO 导出当前库一致性回滚快照（原子替换 .bak-before-restore）；
+//  3. 进入维护态（其余 /api 返回 503）→ 先关闭数据库连接池 → 同目录临时文件 + os.Rename 原子替换主库；
+//  4. 重开连接并迁移 schema；任一步失败自动用回滚快照原子换回并恢复连接；
+//  5. 成功后重载 RBAC 权限种子与缓存、系统时区，清空旧会话/登录锁定内存，并原子替换知识库附件目录。
 func RestoreBackup(id string) error {
 	backupLock.Lock()
 	defer backupLock.Unlock()
@@ -360,42 +388,123 @@ func RestoreBackup(id string) error {
 	if err != nil {
 		return err
 	}
-	src := filepath.Join(dir, filepath.Base(id))
+	base := filepath.Base(id)
+	if strings.Contains(base, string(os.PathSeparator)) || filepath.Ext(base) != backupExt {
+		return fmt.Errorf("备份文件名不合法")
+	}
+	src := filepath.Join(dir, base)
 	if _, err := os.Stat(src); err != nil {
 		return fmt.Errorf("备份不存在")
 	}
-
-	// 先备份当前 db，以便回滚
-	checkpoint()
-	currentBackup := config.C.DBPath + ".bak-before-restore"
-	if err := copyFile(config.C.DBPath, currentBackup); err != nil {
-		return fmt.Errorf("备份当前数据库失败: %w", err)
+	if db.DB == nil {
+		return fmt.Errorf("当前数据库连接未初始化")
 	}
 
-	// 覆盖当前 db 文件
-	if err := copyFile(src, config.C.DBPath); err != nil {
-		// 还原备份副本
-		_ = copyFile(currentBackup, config.C.DBPath)
-		return fmt.Errorf("还原失败: %w", err)
+	// 1) 源备份预检（不改线上库）
+	vr, err := verifyBackupFile(src, db.DB)
+	if err != nil {
+		return fmt.Errorf("备份校验失败（未改动线上数据）: %w", err)
 	}
-	// 清理可能残留的 WAL 兄弟文件，避免旧 -wal/-shm 与还原出的单文件快照不一致
-	_ = os.Remove(config.C.DBPath + "-wal")
-	_ = os.Remove(config.C.DBPath + "-shm")
+	if vr == nil || vr.Verdict == "fail" {
+		msg := "未知原因"
+		if vr != nil && vr.Message != "" {
+			msg = vr.Message
+		}
+		return fmt.Errorf("备份文件校验未通过（未改动线上数据）: %s", msg)
+	}
 
-	// 还原知识库附件目录（与数据库同盘目录）
+	// 进入维护态（HTTP 请求守卫据此拦截新写入）
+	db.SetRestoring(true)
+	defer db.SetRestoring(false)
+
+	// 2) 一致性回滚快照（VACUUM INTO 单事务导出，非裸拷文件）
+	rollbackTmp := config.C.DBPath + ".rb-tmp-" + randHex(4) + ".db"
+	defer os.Remove(rollbackTmp)
+	if err := snapshotDB(rollbackTmp); err != nil {
+		return fmt.Errorf("创建还原前回滚快照失败（已中止）: %w", err)
+	}
+	rollbackPath := config.C.DBPath + ".bak-before-restore"
+	_ = os.Remove(rollbackPath)
+	if err := os.Rename(rollbackTmp, rollbackPath); err != nil {
+		return fmt.Errorf("保存回滚快照失败（已中止）: %w", err)
+	}
+
+	// 3) 附件先暂存到目标同盘临时目录（复制失败直接中止，线上库未动）
+	var attStage, attDst string
 	if attSrc := src + ".att"; dirExists(attSrc) {
-		if attDst := kAttachmentDir(); attDst != "" {
-			_ = os.MkdirAll(attDst, 0o755)
-			_ = copyDir(attSrc, attDst)
+		attDst = kAttachmentDir()
+		if attDst != "" {
+			attStage = attDst + ".restore-stage-" + randHex(4)
+			_ = os.RemoveAll(attStage)
+			defer os.RemoveAll(attStage)
+			if err := copyDir(attSrc, attStage); err != nil {
+				return fmt.Errorf("暂存知识库附件失败（未改动线上数据）: %w", err)
+			}
 		}
 	}
 
-	// 关键：重建 GORM 连接，否则 DB 仍指向旧文件句柄
-	if err := db.Reopen(); err != nil {
-		_ = copyFile(currentBackup, config.C.DBPath)
-		_ = db.Reopen()
-		return fmt.Errorf("重建数据库连接失败: %w", err)
+	// 4) 先关连接池，再同目录 staging + 原子 Rename 替换主库文件
+	db.CloseCurrent()
+	_ = os.Remove(config.C.DBPath + "-wal")
+	_ = os.Remove(config.C.DBPath + "-shm")
+
+	staged := config.C.DBPath + ".restore-new-" + randHex(4) + ".db"
+	defer os.Remove(staged)
+	if err := copyFile(src, staged); err != nil {
+		_ = restoreReopenDB() // 线上原库文件尚未动过，直接重开
+		return fmt.Errorf("写入待替换数据库失败，已恢复原连接: %w", err)
 	}
+	if err := os.Rename(staged, config.C.DBPath); err != nil {
+		_ = restoreReopenDB()
+		return fmt.Errorf("原子替换数据库文件失败，已恢复原连接: %w", err)
+	}
+
+	// 5) 重开新库并做 schema 迁移；失败则原子换回回滚快照
+	if err := restoreReopenDB(); err != nil {
+		logger.Error("backup", "还原后重开数据库失败: %v，执行自动回滚", err)
+		db.CloseCurrent()
+		_ = os.Remove(config.C.DBPath + "-wal")
+		_ = os.Remove(config.C.DBPath + "-shm")
+		if rerr := os.Rename(rollbackPath, config.C.DBPath); rerr != nil {
+			_ = copyFile(rollbackPath, config.C.DBPath)
+		}
+		if rbErr := restoreReopenDB(); rbErr != nil {
+			return fmt.Errorf("还原失败（%v），且自动回滚重开失败（%v），请用备份目录/数据目录下的 .bak-before-restore 手动恢复", err, rbErr)
+		}
+		return fmt.Errorf("还原失败，已自动回滚到原数据库: %w", err)
+	}
+
+	// 6) 刷新内存态：权限缓存与新版权限树、时区、在线会话、登录锁定
+	system.ResetRuntimeCaches()
+	if _, serr := system.Seed(); serr != nil {
+		logger.Warn("backup", "还原后补齐 RBAC 菜单/权限种子出现告警: %v", serr)
+	}
+	var st models.Setting
+	if db.DB.FirstOrCreate(&st, models.Setting{ID: 1}).Error == nil && st.Timezone != "" {
+		if loc, lerr := time.LoadLocation(st.Timezone); lerr == nil {
+			config.SetTZ(loc) // 仅更新受锁内部时区，不写 time.Local
+		}
+	}
+	session.ClearAll()
+	clearAllLoginAttempts()
+
+	// 7) 原子切换附件目录（有备份附件时整体替换，不留新旧混杂文件）
+	if attStage != "" && attDst != "" {
+		oldDir := attDst + ".old-" + randHex(3)
+		hadOld := dirExists(attDst)
+		if hadOld {
+			_ = os.Rename(attDst, oldDir)
+		}
+		if err := os.Rename(attStage, attDst); err != nil {
+			if hadOld {
+				_ = os.Rename(oldDir, attDst)
+			}
+			logger.Error("backup", "数据库已还原，但附件目录原子切换失败: %v（暂存目录 %s 已保留）", err, attStage)
+		} else {
+			_ = os.RemoveAll(oldDir)
+		}
+	}
+	logger.Info("backup", "数据库还原完成：%s（回滚快照保留于 %s）", base, rollbackPath)
 	return nil
 }
 
@@ -472,13 +581,13 @@ type BackupTableStat struct {
 
 // BackupVerifyResult 备份校验（演练还原）结果
 type BackupVerifyResult struct {
-	ID           string            `json:"id"`             // 备份文件名
-	Verdict      string            `json:"verdict"`        // ok | warning | fail
-	Integrity    string            `json:"integrity"`      // ok | 错误描述
-	DrillOK      bool              `json:"drill_ok"`       // 演练还原是否成功
-	Tables       []BackupTableStat `json:"tables"`         // 备份内各表行数
-	MissingTables []string         `json:"missing_tables"` // 线上应有但备份缺失的表
-	Message      string            `json:"message"`        // 结论摘要
+	ID            string            `json:"id"`             // 备份文件名
+	Verdict       string            `json:"verdict"`        // ok | warning | fail
+	Integrity     string            `json:"integrity"`      // ok | 错误描述
+	DrillOK       bool              `json:"drill_ok"`       // 演练还原是否成功
+	Tables        []BackupTableStat `json:"tables"`         // 备份内各表行数
+	MissingTables []string          `json:"missing_tables"` // 线上应有但备份缺失的表
+	Message       string            `json:"message"`        // 结论摘要
 }
 
 // tableRows 统计给定库各业务表的行数（排除 sqlite_ 内部表）
@@ -620,16 +729,24 @@ func VerifyBackupHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
-// ImportBackupHandler POST /backups/import 接收上传的 .db 备份文件，存入备份目录后还原。
-// 用于「重装系统后导入恢复」：先在旧系统「下载」备份，重装后在此「导入」即可完整恢复。
+// maxBackupImportBytes 导入备份上传体积上限（默认 2 GiB；包内 var 便于测试调整）。
+var maxBackupImportBytes int64 = 2 << 30
+
+// ImportBackupHandler POST /backups/import 接收上传的 .db 备份文件，先落临时文件并预检通过后再原子还原。
 func ImportBackupHandler(c *gin.Context) {
+	// 限制整个 multipart 请求体大小，防止超大上传撑满磁盘
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBackupImportBytes)
 	file, err := c.FormFile("file")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择要导入的备份文件（.db）"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("读取备份文件失败（或超过 %d GB 上限）: %v", maxBackupImportBytes>>30, err)})
 		return
 	}
-	if filepath.Ext(file.Filename) != backupExt {
+	if !strings.EqualFold(filepath.Ext(file.Filename), backupExt) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "仅支持 .db 备份文件（可通过备份列表的「下载」获得）"})
+		return
+	}
+	if file.Size <= 0 || file.Size > maxBackupImportBytes {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "备份文件大小不合法或超过大小上限"})
 		return
 	}
 	f, err := file.Open()
@@ -643,24 +760,37 @@ func ImportBackupHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "备份目录不可用"})
 		return
 	}
-	// 用时间戳命名，避免覆盖既有备份；即使重名也安全
-	ts := time.Now().Format("2006-01-02-150405")
-	dstName := backupPrefix + "import-" + ts + backupExt
+	// 随机后缀 + O_EXCL 排他创建，杜绝同秒时间戳覆盖已有备份
+	dstName := fmt.Sprintf("%simport-%s-%s%s", backupPrefix, time.Now().Format("20060102-150405"), randHex(4), backupExt)
 	dst := filepath.Join(dir, dstName)
-	out, err := os.Create(dst)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存备份失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建备份临时文件失败: " + err.Error()})
 		return
 	}
-	if _, err := io.Copy(out, f); err != nil {
-		out.Close()
+	_, cpErr := io.Copy(out, io.LimitReader(f, maxBackupImportBytes+1))
+	syncErr := out.Sync()
+	closeErr := out.Close()
+	if cpErr != nil || syncErr != nil || closeErr != nil {
 		_ = os.Remove(dst)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存备份失败: " + err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "保存备份文件失败（可能超出大小限制或写入错误）"})
 		return
 	}
-	out.Sync()
-	out.Close()
-	// 还原（内部会先备份当前库以便回滚）
+
+	// 还原前先做完整性/演练预检，坏文件直接拒绝并清理，绝不进入换库流程
+	if vr, verr := verifyBackupFile(dst, db.DB); verr != nil || vr == nil || vr.Verdict == "fail" {
+		_ = os.Remove(dst)
+		msg := "备份文件不是有效的 SQLite 数据库或完整性检查未通过"
+		if verr != nil {
+			msg = verr.Error()
+		} else if vr != nil && vr.Message != "" {
+			msg = vr.Message
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "备份校验未通过（未改动当前数据）: " + msg})
+		return
+	}
+
+	// RestoreBackup 内部还会原子替换并留好回滚快照
 	if err := RestoreBackup(dstName); err != nil {
 		_ = os.Remove(dst)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "导入还原失败: " + err.Error()})
@@ -755,12 +885,12 @@ func StartBackupScheduler() {
 			if time.Now().Before(nextRun) {
 				continue
 			}
-		// 到达计划时间：执行自动备份（默认全量）
-		if _, err := CreateBackup("auto", "all"); err != nil {
-			// 仅记录，不中断调度
-			logger.Error("backup", "自动备份失败: %v", err)
-			_ = db.DB.Create(&models.Log{Action: "自动备份失败: " + err.Error()}).Error
-		}
+			// 到达计划时间：执行自动备份（默认全量）
+			if _, err := CreateBackup("auto", "all"); err != nil {
+				// 仅记录，不中断调度
+				logger.Error("backup", "自动备份失败: %v", err)
+				_ = db.DB.Create(&models.Log{Action: "自动备份失败: " + err.Error()}).Error
+			}
 			recompute()
 		}
 	}()

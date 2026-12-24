@@ -2,6 +2,7 @@ package system
 
 import (
 	"encoding/json"
+	"shiftworkbench/internal/clientip"
 	"time"
 
 	"shiftworkbench/internal/db"
@@ -119,29 +120,9 @@ func auditViolation(c *gin.Context, cl *models.Claims, perm, msg, route string) 
 	}).Error
 }
 
-// clientIP 与 handlers.realClientIP 同口径（优先 X-Forwarded-For）。
+// clientIP 与 handlers.realClientIP 同口径（仅可信代理采信 XFF / X-Real-IP）。
 func clientIP(c *gin.Context) string {
-	if c == nil {
-		return ""
-	}
-	if xff := c.GetHeader("X-Forwarded-For"); xff != "" {
-		for i := 0; i < len(xff); i++ {
-			if xff[i] == ',' {
-				return trimSpace(xff[:i])
-			}
-		}
-		return trimSpace(xff)
-	}
-	if xri := trimSpace(c.GetHeader("X-Real-IP")); xri != "" {
-		return xri
-	}
-	ra := c.Request.RemoteAddr
-	for i := len(ra) - 1; i >= 0; i-- {
-		if ra[i] == ':' {
-			return ra[:i]
-		}
-	}
-	return ra
+	return clientip.Resolve(c)
 }
 
 func trimSpace(s string) string {

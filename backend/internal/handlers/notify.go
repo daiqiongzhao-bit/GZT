@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -395,6 +397,49 @@ func buildReminderContent(scope []uint) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// robotTimeout 机器人 Webhook 单次请求超时（默认 10 秒，含连接与读取完整响应）。
+var robotTimeout = 10 * time.Second
+
+// robotHTTPClient 复用连接池并设置总超时，替代无超时的 http.Post。
+var robotHTTPClient = &http.Client{}
+
+// postRobotJSON 发送机器人 JSON 请求：强制超时、限制响应体最大 64KB、校验 HTTP 2xx。
+func postRobotJSON(rawURL string, body []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), robotTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := robotHTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		s := strings.TrimSpace(string(data))
+		if len(s) > 120 {
+			s = s[:120]
+		}
+		return nil, fmt.Errorf("机器人接口返回 HTTP %d: %s", resp.StatusCode, s)
+	}
+	return data, nil
+}
+
+// appendQuery 拼接 URL 查询参数，兼容原 URL 无 '?' 的情况。
+func appendQuery(rawURL, key, val string) string {
+	sep := "?"
+	if strings.Contains(rawURL, "?") {
+		sep = "&"
+	}
+	return rawURL + sep + key + "=" + val
+}
+
 // sendWecomRobot 发送企业微信群机器人消息并 @ 指定手机号
 func sendWecomRobot(url, content string, mobiles []string) error {
 	payload := map[string]interface{}{
@@ -405,16 +450,17 @@ func sendWecomRobot(url, content string, mobiles []string) error {
 		},
 	}
 	body, _ := json.Marshal(payload)
-	resp, err := http.Post(url, "application/json", bytes.NewReader(body))
+	data, err := postRobotJSON(url, body)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	var result struct {
 		Errcode int    `json:"errcode"`
 		Errmsg  string `json:"errmsg"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&result)
+	if err := json.Unmarshal(data, &result); err != nil {
+		return fmt.Errorf("企业微信响应解析失败: %v", err)
+	}
 	if result.Errcode != 0 {
 		return fmt.Errorf("企业微信返回错误 %d: %s", result.Errcode, result.Errmsg)
 	}
@@ -434,23 +480,24 @@ func sendDingtalk(rawURL, secret, content string) error {
 	url := rawURL
 	if secret != "" {
 		ts := strconv.FormatInt(time.Now().UnixNano()/int64(time.Millisecond), 10)
-		url = fmt.Sprintf("%s&timestamp=%s&sign=%s", rawURL, ts, dingtalkSign(secret, ts))
+		url = appendQuery(appendQuery(rawURL, "timestamp", ts), "sign", dingtalkSign(secret, ts))
 	}
 	payload := map[string]interface{}{
 		"msgtype": "text",
 		"text":    map[string]interface{}{"content": content},
 	}
 	body, _ := json.Marshal(payload)
-	resp, err := http.Post(url, "application/json", bytes.NewReader(body))
+	data, err := postRobotJSON(url, body)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	var result struct {
 		Errcode int    `json:"errcode"`
 		Errmsg  string `json:"errmsg"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&result)
+	if err := json.Unmarshal(data, &result); err != nil {
+		return fmt.Errorf("钉钉响应解析失败: %v", err)
+	}
 	if result.Errcode != 0 {
 		return fmt.Errorf("钉钉返回错误 %d: %s", result.Errcode, result.Errmsg)
 	}
@@ -470,23 +517,24 @@ func sendFeishu(rawURL, secret, content string) error {
 	url := rawURL
 	if secret != "" {
 		ts := strconv.FormatInt(time.Now().Unix(), 10)
-		url = fmt.Sprintf("%s&timestamp=%s&sign=%s", rawURL, ts, feishuSign(secret, ts))
+		url = appendQuery(appendQuery(rawURL, "timestamp", ts), "sign", feishuSign(secret, ts))
 	}
 	payload := map[string]interface{}{
 		"msg_type": "text",
 		"content":  map[string]interface{}{"text": content},
 	}
 	body, _ := json.Marshal(payload)
-	resp, err := http.Post(url, "application/json", bytes.NewReader(body))
+	data, err := postRobotJSON(url, body)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	var result struct {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&result)
+	if err := json.Unmarshal(data, &result); err != nil {
+		return fmt.Errorf("飞书响应解析失败: %v", err)
+	}
 	if result.Code != 0 {
 		return fmt.Errorf("飞书返回错误 %d: %s", result.Code, result.Msg)
 	}

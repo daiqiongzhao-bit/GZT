@@ -1,7 +1,7 @@
 services:
   shift-workbench:
     build: .
-    image: daiqiongzhao/gzt:v0.42.2
+    image: daiqiongzhao/gzt:v0.42.3
     container_name: shift-workbench
     ports:
       - "8090:8080"
@@ -20,6 +20,10 @@ services:
       JWT_SECRET: "${JWT_SECRET:-}"
       AES_KEY: "${AES_KEY:-}"
       TZ: "Asia/Shanghai"
+      # 可信反代 IP/CIDR（逗号分隔）：仅这些来源的 X-Forwarded-For / X-Real-IP 才会被采信，防伪造绕过登录限流。
+      # 默认仅本机回环；若宿主机 Nginx 经 Docker 网桥网关（如 172.17.0.1）转发，在 .env 中设 TRUSTED_PROXIES 为该网关 IP。
+      # RBAC 默认已是 on 正式拦截（无需设环境变量，保留超管后台开关能力）；特殊排障可临时设 RBAC_ENFORCE=log。
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-127.0.0.1,::1}"
       HOME: "/root"
       WECOM_CLI: "/usr/local/bin/wecom-cli"
       WECOM_CONFIG_DIR: "/root/.config/wecom"
