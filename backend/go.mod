@@ -10,7 +10,7 @@ require (
 	github.com/xuri/excelize/v2 v2.11.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/text v0.45.0
-	gorm.io/gorm v1.25.10
+	gorm.io/gorm v1.31.2
 )
 
 require (
