@@ -38,7 +38,7 @@ COPY --from=frontend /app/backend/web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/app .
 
 # 阶段 3：系统依赖（CA 证书 + 时区数据），在原生架构上准备，供多架构镜像共用
-FROM --platform=$BUILDPLATFORM alpine:3.20 AS sysdeps
+FROM --platform=$BUILDPLATFORM alpine:3.24 AS sysdeps
 RUN apk add --no-cache ca-certificates tzdata
 
 # 阶段：获取 wecom-cli 静态二进制（企业微信智能表格/群消息所需；Rust 静态链接，alpine 可直接运行）
@@ -51,16 +51,15 @@ RUN case "${TARGETARCH}" in \
       arm64) PKG="@wecom/cli-linux-arm64@1.3.0" ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" && exit 1 ;; \
     esac && \
-    npm pack "${PKG}" && tar xzf *.tgz
+    npm pack "${PKG}" && tar xzf *.tgz && chmod +x /cli/package/bin/wecom-cli
 
 # 阶段 4：运行镜像（按目标平台自动匹配 amd64 / arm64）
-# 本阶段不含任何 RUN，因此构建 arm64 镜像时无需 QEMU 模拟
-FROM alpine:3.20
+# 最终阶段刻意不含任何 RUN：所有 chmod / apk 均在前置 BUILDPLATFORM 阶段完成，
+# 因此构建 arm64 镜像时无需 QEMU 模拟（wecom-cli 已按 TARGETARCH 选定对应架构包）。
+FROM alpine:3.24
 COPY --from=sysdeps /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=sysdeps /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=cli /cli/package/bin/wecom-cli /usr/local/bin/wecom-cli
-RUN chmod +x /usr/local/bin/wecom-cli
-RUN apk add --no-cache util-linux
 WORKDIR /data
 COPY --from=backend /out/app /usr/local/bin/swb
 COPY docs/manual.pdf /usr/local/share/gzt/manual.pdf

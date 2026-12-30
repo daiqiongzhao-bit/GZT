@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# 企业任务通知管理（GZT）v0.4.0 一键安装脚本
+# 企业任务通知管理（GZT）一键安装脚本（与根目录 docker-compose.yml 保持同步）
 #
 # 用法（任选其一，脚本托管于 GitHub 公开仓库，与作者个人服务器/域名完全无关）：
 #   方式A（推荐）— 服务器能联网，直接远程执行，无需下载文件：
@@ -95,8 +95,22 @@ services:
       JWT_SECRET: "${JWT_SECRET}"
       AES_KEY: "${AES_KEY}"
       TZ: "Asia/Shanghai"
+      # 可信反代 IP/CIDR（默认仅本机回环；宿主机 Nginx 经 Docker 网桥转发时设为网关 IP）
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-127.0.0.1,::1}"
+      HOME: "/root"
+      WECOM_CLI: "/usr/local/bin/wecom-cli"
+      WECOM_CONFIG_DIR: "/root/.config/wecom"
+      WECOM_OUT_DIR: "/data/wecom-out"
     volumes:
       - /opt/swb/data:/data
+      - /root/.config/wecom:/root/.config/wecom
+      - /opt/swb/wecom-out:/data/wecom-out
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 EOF
 

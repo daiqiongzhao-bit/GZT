@@ -7,5 +7,4 @@ data
 *.db
 swb
 backups
-screenshot-*.png
 tests

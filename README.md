@@ -61,7 +61,7 @@
 ### 界面与终端
 - 玻璃拟态 UI：深色基底 + 毛玻璃面板，桌面侧边栏 / 移动端悬浮底栏自适应
 - **PWA**：内置 manifest + 版本化 Service Worker，可「添加到主屏幕」当 APP 用；离线可开壳
-- **浏览器插件**（Manifest V3，只读助手）：弹窗看当日任务/逾期，登录经网页桥接页同步令牌
+- **浏览器插件**（Manifest V3）：弹窗看当日班次、今日待办（含今日逾期）、逾期、本月任务，支持勾选完成、统计格切换视图、弹窗内登录与服务器地址配置
 - 三端统一鉴权，单设备登出互不影响
 
 ---
@@ -70,7 +70,7 @@
 
 | 层 | 技术 |
 |----|------|
-| 后端 | Go 1.21 + Gin + GORM + 纯 Go SQLite（glebarez/sqlite，CGO=0） |
+| 后端 | Go 1.26 + Gin + GORM + 纯 Go SQLite（glebarez/sqlite，CGO=0） |
 | 前端 | Vue 3（Composition API）+ Vite + Naive UI + Pinia + axios |
 | 打包 | 后端 `embed` 内联前端 `dist`，产出单二进制 `swb` |
 | 部署 | Docker 多阶段构建，`linux/amd64` + `linux/arm64` 双架构 manifest list |
@@ -149,7 +149,7 @@ cd frontend && pnpm install && pnpm dev   # Vite 开发服务器，代理 /api -
 
 ## 账号初始化
 
-首次启动且数据库为空时，自动注入**默认超级管理员**与业务演示数据（部门、班表、任务含逾期示例、企业设置）：
+首次启动且数据库为空时，自动创建**默认超级管理员**与企业基础设置（**不预置**任何部门/人员/任务/班表演示数据，正式环境无需清理示例）：
 
 | 账号 | 密码 | 角色 |
 |---|---|---|
@@ -166,12 +166,15 @@ cd frontend && pnpm install && pnpm dev   # Vite 开发服务器，代理 /api -
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `APP_PORT` | `8080` | 监听端口 |
-| `DB_PATH` | `shift_workbench.db` | SQLite 文件路径 |
-| `JWT_SECRET` | 内置默认 | JWT 签名密钥（**生产务必修改**） |
-| `AES_KEY` | 内置默认 | Webhook 加密密钥（**生产务必修改**，建议 32 位） |
-| `BACKUP_DIR` | `./backups` | 备份目录（可异地目录） |
-| `CORS_ORIGINS` | `*` | 允许的跨域来源（逗号分隔） |
+| `APP_PORT` | `8080` | 容器内监听端口 |
+| `DB_PATH` | `shift_workbench.db` | SQLite 文件路径（Docker 下 `/data/swb.db`） |
+| `JWT_SECRET` / `AES_KEY` | 首次启动自动生成 | 数据卷 `/data/secrets.env` 自动生成强随机密钥并持久化；显式注入须两者同时提供且为强值（建议 `openssl rand -hex 32`），禁止对已有数据卷更换 |
+| `BACKUP_DIR` | `./backups` | 备份目录（Docker 下 `/data/backups`） |
+| `TZ` | `Asia/Shanghai` | 时区，影响每日重置 / 09:00 汇总 / 逾期判定 |
+| `CORS_ORIGINS` | 同源 + localhost + 插件白名单 | 允许的跨域来源（逗号分隔，无需写 `*`） |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | 可信反代 IP/CIDR；宿主机 Nginx 经 Docker 网桥转发时填网关 IP（如 `172.17.0.1`），防止 XFF 伪造绕过登录限流 |
+| `RBAC_ENFORCE` | `on` | 默认正式拦截，无需设置；排障时可临时设 `log` |
+| `MANUAL_PDF_PATH` | 镜像内置 `/usr/local/share/gzt/manual.pdf` | 裸二进制运行时可指定操作手册 PDF 路径 |
 
 ---
 
@@ -243,32 +246,32 @@ cd frontend && pnpm install && pnpm dev   # Vite 开发服务器，代理 /api -
 - 单 SQLite 文件，未做读写分离/水平扩展；高并发写入需换 Postgres（GORM 驱动可平滑切换）
 - 班表/推送按姓名匹配人员，同部门内姓名需唯一
 - PWA 为「离线开壳 + 在线数据」级别：断网可打开页面，但任务/排班等数据需联网
-- 浏览器插件为只读助手，不支持在插件内创建/编辑/完成任务
+- 浏览器插件支持查看与勾选完成任务，不支持在插件内创建/编辑任务
 - 企业微信 @ 依赖「当班 + 在群里 + 填了手机号」三条件，机器人只能 @ 群成员
 
 ---
 
 ## 浏览器插件
 
-`extension/`（Manifest V3）只读助手：开发者模式加载即可使用，令牌经网页端桥接页（`/ext-bridge.html`）同步，与网页/PWA 令牌隔离。详见 `extension/README.md`。
+`extension/`（Manifest V3）：可在插件弹窗内直接登录、设置服务器地址、查看班次与任务并勾选完成；也可在 App 内点「下载插件」获取与当前版本同步的 `extension.zip`（或到 GitHub Releases 下载）。
 
-> 开源版本默认值指向 `http://localhost:8080`；部署到自己的地址后需改两处：
-> `extension/background.js` 与 `extension/popup.js` 的 `DEFAULT_WEB`，
-> 以及 `extension/manifest.json` 中 `externally_connectable.matches`（网页端令牌桥接用）。
+> 开源版默认地址为 `http://localhost:8080`，部署到其他地址时在弹窗「⚙ 服务器地址」中填写即可（持久化到 `chrome.storage`，无需改源码）。
+> 网页端令牌桥接页（`/ext-bridge.html`）依赖 `extension/manifest.json` 中 `externally_connectable.matches`，开源版仅放行 `localhost:8080`；使用自定义域名时直接用弹窗内登录即可。
 
 ---
 
 ## 测试
 
 ```bash
-# 单元测试（需 Go 1.21+）
-cd backend && go test ./...
+# 后端门禁（Go 版本以 backend/go.mod 为准，当前 1.26）
+cd backend && go vet ./... && go test ./... -count=1
 
-# 线上端到端（需部署后可访问）
-python3 tests/verify_full.py        # 全面体检
-python3 tests/verify_v0130.py       # 周期重置
-python3 tests/verify_v0131.py       # 月度逾期判定
-python3 tests/verify_v0140.py       # 班表无账号警告 + 账号=工号
+# 前端构建与插件包一致性检查（项目根目录）
+python3 tools/pack_extension.py --check
+cd frontend && pnpm install --frozen-lockfile && pnpm build
+
+# 部署后端到端体检（需先启动服务，默认 http://127.0.0.1:8090）
+python3 tests/verify.py
 ```
 
 ---
@@ -277,6 +280,13 @@ python3 tests/verify_v0140.py       # 班表无账号警告 + 账号=工号
 
 | 版本 | 变更类型 | 内容 |
 |---|---|---|
+| **v0.42.5** | 维护 | 批量升级前后端依赖（gin / gorm / jwt / protobuf / vite / vue / pinia / tiptap / axios 等），对齐 install.sh / .env.example / compose 与文档，Dockerfile 升级 alpine:3.24 并移除最终阶段 RUN；清理未引用的旧截图与过期测试脚本 |
+| **v0.42.4** | 修复 | 浏览器插件「今日待办」包含今日到点的逾期任务（红色「逾期」标记并置顶，历史逾期仍在「逾期任务」入口）；列表上限放宽到 50 条 |
+| **v0.42.3** | 安全/修复 | RBAC 默认正式拦截并一次性迁移历史 `log`；可信代理 `TRUSTED_PROXIES` 防 XFF 伪造；登录限流与未知用户定时清理；备份原子还原、维护守卫与失败自动回滚；Webhook 超时与状态校验；依赖升级与 `govulncheck` 门禁 |
+| **v0.42.2** | 修复 | 插件补「周」类型小气泡；修复跨午夜测试并接入 CI 测试门禁；开源仓库敏感信息脱敏、手册 PDF 移出二进制 |
+| **v0.42.0** | 功能 | 任务班次支持多选（英文逗号分隔），插件与前端统一展示；审计操作人统一姓名 |
+| **v0.41.x** | 功能/修复 | 排班规则校验、全局登录审计、数据趋势与 OpenAPI 文档、备份演练校验、按周任务状态与桌面提醒修复、企微推送模板预览 |
+| **v0.40.12–13** | 修复 | 移除概览重复横幅；修复排班静默删班表、月度任务误报、时区 data race 与备份非原子等 4 项 P1 缺陷 |
 | **v0.7.0** | 增强 | 迷你知识库支持**任意类型附件**（≤100MB，图片预览/其余下载，按扩展名识别 MIME）；知识可导出为带 BOM 的 `.txt`；新增**一键打包下载 zip**（知识+日志+交接 README + 全部附件，用于跨环境迁移）；导出/打包严格按可见范围过滤，修复打包日志越权泄漏；附件落盘随数据目录便于整目录迁移 |
 | **v0.6.0** | 增强 | 新增**「工作台」模块**：迷你知识库（沉淀方法/流程，卡片+搜索+分类）、工作日志（一天可多篇，「✅做了什么/⏳没做完的」）、交接接力（点对点转给下一个人，含站内通知与 待接手→处理中→已完成 状态流转）；每条数据可设 **同部门共享 / 仅自己**，部门隔离 |
 | **v0.5.0** | 修复 | 6 项：版权信息压缩展示、去除测试用 admin/客服部/运维部 默认部门、林晓/陈默改为真实可管理用户、登录记录真实客户端 IP、备份导入 UI 入口优化、任务批量删除/批量操作、整月矩阵视图美化 |
@@ -301,6 +311,6 @@ python3 tests/verify_v0140.py       # 班表无账号警告 + 账号=工号
 生产环境以 Docker Compose 方式运行，直接拉取镜像 `daiqiongzhao/gzt:latest` 即可，无需本地构建。
 该镜像为 **amd64 + arm64 双架构 manifest list**，同一条 compose 配置可在 x86 服务器与 ARM 设备上通用。
 
-发布流程见 [DEV_WORKFLOW.md](./DEV_WORKFLOW.md)：修改 `AppVersion` 并打同名语义化 tag 推送 → GitHub Actions 测试门禁通过后自动构建推送 Docker Hub（**同时产出 amd64 + arm64 多架构镜像**）。每个稳定版本都会留下语义化 tag（如 `v0.42.2`），回滚时把 compose 里的镜像 tag 换成对应版本号即可。
+发布流程见 [DEV_WORKFLOW.md](./DEV_WORKFLOW.md)：修改 `AppVersion` 并打同名语义化 tag 推送 → GitHub Actions 测试门禁通过后自动构建推送 Docker Hub（**同时产出 amd64 + arm64 多架构镜像**）。每个稳定版本都会留下语义化 tag 与 GitHub Release（如 `v0.42.5`），回滚时把 compose 里的镜像 tag 换成对应版本号即可。
 
 详细安装部署步骤（服务器要求、Docker/二进制两种方式、Nginx 反代、品牌配置等）见 [DEPLOY.md](./DEPLOY.md)。

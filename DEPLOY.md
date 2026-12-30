@@ -1,6 +1,6 @@
 # 企业任务通知管理 · 安装部署手册
 
-> 适用版本：v0.7.0 ｜ 单二进制架构：Go 后端 + Vue 前端合并在一个可执行文件里
+> 适用版本：v0.42.5+ ｜ 单二进制架构：Go 后端 + Vue 前端合并在一个可执行文件里
 > 部署完成后通过 `http://<你的服务器地址>:8080` 访问；默认账号见 README「账号初始化」章节，**首次登录后请立即修改密码**。
 
 ## 一、服务器要求
@@ -66,8 +66,22 @@ services:
       DB_PATH: "/data/swb.db"
       JWT_SECRET: "${JWT_SECRET:-}"        # 留空即由应用自动生成/复用数据卷密钥
       AES_KEY: "${AES_KEY:-}"
+      TZ: "Asia/Shanghai"
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-127.0.0.1,::1}"
+      HOME: "/root"
+      WECOM_CLI: "/usr/local/bin/wecom-cli"
+      WECOM_CONFIG_DIR: "/root/.config/wecom"
+      WECOM_OUT_DIR: "/data/wecom-out"
     volumes:
       - /opt/swb/data:/data                # 数据持久化目录（含数据库/备份/密钥 secrets.env）
+      - /root/.config/wecom:/root/.config/wecom
+      - /opt/swb/wecom-out:/data/wecom-out
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 ```
 
@@ -135,11 +149,15 @@ systemctl enable --now swb
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `APP_PORT` | 8080 | 监听端口（Docker 内固定 8080，对外用映射端口） |
-| `DB_PATH` | `swb.db` | SQLite 数据库文件路径 |
-| `JWT_SECRET` | 内置默认 | 令牌签名密钥，**生产必须修改** |
-| `AES_KEY` | 内置默认 | Webhook 地址 / SMTP 密码等加密密钥，**生产必须修改** |
-| `BACKUP_DIR` | `backups` | 自动备份目录（Docker 下为 `/data/backups`） |
+| `APP_PORT` | 8080 | 容器内监听端口（对外用 compose 的 `ports` 映射） |
+| `DB_PATH` | `swb.db` | SQLite 数据库文件路径（Docker 下 `/data/swb.db`） |
+| `JWT_SECRET` / `AES_KEY` | 首次启动自动生成 | 数据卷 `/data/secrets.env` 自动生成强随机密钥并持久化；显式注入须两者同时提供且为强值，禁止对已有数据卷更换 |
+| `BACKUP_DIR` | `backups` | 自动备份目录（Docker 下 `/data/backups`） |
+| `TZ` | `Asia/Shanghai` | 时区，影响每日重置 / 09:00 汇总 / 逾期判定 |
+| `CORS_ORIGINS` | 同源 + localhost + 插件白名单 | 允许的跨域来源（逗号分隔，无需 `*`） |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | 可信反代 IP/CIDR；宿主机 Nginx 经 Docker 网桥转发时填网关 IP，防 XFF 伪造 |
+| `RBAC_ENFORCE` | `on` | 默认正式拦截，排障时可临时设 `log` |
+| `MANUAL_PDF_PATH` | 镜像内置 `/usr/local/share/gzt/manual.pdf` | 裸二进制运行时可指定手册 PDF 路径 |
 
 ---
 
@@ -192,16 +210,16 @@ systemctl enable --now swb
 
 ---
 
-## 九、功能速览（v0.7.0）
+## 九、功能速览（v0.42.x）
 
-- **排班管理**：整月日历视图、**整部门整月矩阵视图**（Excel 风格，序号/姓名/工号 × 日期，每日早/中/晚/夜分班当班人数 + 当日总当班，班次颜色可配）、Excel/CSV 导入导出、跨部门迁移去重
-- **任务通知**：每日/月度/单次任务、周期自动重置、逾期判定、Webhook 每天 09:00 推送 + @ 当班、部门广播站内通知、多渠道（企业微信/钉钉/飞书/邮件）
-- **工作台**（v0.6.0+）：迷你知识库（沉淀方法/流程，**任意类型附件 ≤100MB**、图片预览、导出 txt）、工作日志（一天多篇）、交接接力（点对点 + 站内通知 + 状态流转）；每条可设 **同部门共享 / 仅自己**，部门隔离；支持**一键打包下载 zip**（知识+日志+交接+附件）便于跨环境迁移
-- **组织权限**：部门树、三级角色 RBAC、部门数据隔离、账号 = 工号、人员 CSV 导入导出
-- **品牌与安全**：企业 Logo 上传（登录页/侧边栏/favicon 跟随、透明背景）、AES-256 加密、JWT 三端鉴权、登录限流、密码强度（≥8 位含字母数字，全员强制改密）、超管解锁与强制下线、操作审计日志（含来源/IP）
-- **概览看板**：今日当班、本月进度、今日应办与逾期一键处理
-- **备份**：整库/按范围自动备份 + WebDAV 异地备份
-- **终端**：网页 / PWA（可添加到主屏幕）/ 浏览器插件三端，操作日志区分来源
+- **排班管理**：整月日历 / 整部门矩阵视图、班次颜色可配、Excel/CSV 导入导出、法定节假日只读联动、可视化排班规则引擎（连休/连上/每班最少人数/特殊工作日/固定班次，生成预览+校验+版本草稿回滚）
+- **任务通知**：每日/月度/单次任务（班次多选、按周执行）、周期自动重置、逾期/执行中/即将开始四段状态、Webhook 每天 09:00 汇总 + 到点提醒 + @ 当班、企业微信智能表格联动、部门广播与站内信
+- **工作台**：完整知识库（FTS5 全文检索、标签、回收站、统计、评论、版本回滚、模板库、双向链接、附件 ≤100MB、Markdown/Word 导入导出）、工作日志、交接接力、一键打包 zip
+- **组织权限**：部门树、三级角色 RBAC（默认正式拦截 fail-closed）、部门数据隔离、账号 = 工号、全局登录审计
+- **品牌与安全**：Logo 跟随、AES-256 加密、强密钥首启自动生成、JWT 三端鉴权、登录限流与可信代理白名单、强制改密、操作审计（含来源/IP）
+- **概览看板**：今日当班、今日任务（含今日逾期）、本月进度、数据趋势、推送运行看板
+- **备份**：整库/按范围自动备份、备份演练校验、原子还原与失败自动回滚、WebDAV 异地备份
+- **终端**：网页 / PWA / 浏览器插件三端，插件支持弹窗登录、班次与任务查看、勾选完成、逾期与今日待办切换
 
 > 💾 **数据目录说明**：除 `swb.db` 外，工作台附件存放在同数据目录下的 `workspace_attachments/` 子目录。做**整机备份或迁移**时请**连库文件带附件目录一并拷贝**（页面也可用「一键打包 zip」导出可见数据+附件）；还原时保持 DB 与附件目录的相对关系一致即可。
 
