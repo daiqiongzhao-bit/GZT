@@ -218,9 +218,11 @@ function computeViews(data) {
   const pending = list.filter((t) => t.status !== 'done')
   const baseToday = (dash.today_task_list || list.filter((t) => t.due_today))
     .filter((t) => t.status !== 'done')
-  // v0.42.1：逾期任务不混进今日待办，点顶部「逾期」单独查看并勾选完成
+  // v0.42.4：今日到期但已过执行时间的任务（「今日逾期」）同时属于今日待办，
+  // 与网页端「今日」页签口径一致：在「今日待办」中保留、按 TASK_RANK 置顶并显示红色「逾期」标记。
+  // 顶部「逾期」入口仍汇总全部逾期（今日 + 历史日期），方便集中清理。
   const overdueTasks = pending.filter((t) => t.overdue)
-  const todayTasks = baseToday.filter((t) => !t.overdue)
+  const todayTasks = baseToday
   const running = pending.filter((t) => t.running && !t.overdue)
   const starting = todayTasks.filter((t) => t.starting && !t.running && !t.overdue)
   const month = (dash.month_task_list || pending.filter((t) => t.due_this_month))
@@ -268,7 +270,9 @@ function renderList() {
     ul.innerHTML = '<li class="empty"><span>' + def.empty + '</span></li>'
     return
   }
-  arr.slice(0, 14).forEach((t) => {
+  // 今日逾期并入今日待办后条目可能超过原先的 14 条；列表容器本身有 max-height + 滚动，
+  // 放宽上限避免静默隐藏靠后的任务。
+  arr.slice(0, 50).forEach((t) => {
     const li = document.createElement('li')
     li.className = 'task' + (t.overdue ? ' ov' : '')
     li.dataset.id = t.id
